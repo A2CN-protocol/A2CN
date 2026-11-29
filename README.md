@@ -5,9 +5,14 @@
 A2CN defines neutral infrastructure for agent-to-agent commercial negotiation.
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Spec Version](https://img.shields.io/badge/Spec-v0.2.0-green.svg)](spec/a2cn-spec-v0.2.0.md)
+[![Wire](https://img.shields.io/badge/Wire-0.3%20draft-green.svg)](spec/a2cn-spec-v0.2.0.md)
+[![PyPI](https://img.shields.io/pypi/v/a2cn.svg)](https://pypi.org/project/a2cn/)
+[![npm](https://img.shields.io/npm/v/@a2cn/a2cn.svg)](https://www.npmjs.com/package/@a2cn/a2cn)
 [![Tests](https://img.shields.io/badge/Tests-3469%20Python%20%7C%202839%20TypeScript-brightgreen.svg)](reference-implementation/python/tests)
-[![Status](https://img.shields.io/badge/Status-Partner%20Ready-orange.svg)]()
+
+**Website and developer guide: [a2cn.io](https://a2cn.io)** · [Quickstart](https://a2cn.io/docs/getting-started) · [Evidence guide](https://a2cn.io/evidence)
+
+**Status:** the specification is a draft and the implementations are pre-1.0 (release `0.3.4`). APIs, wire and record formats can change between minor releases. The reference servers advertise Level 1 conformance; see [Conformance](#conformance).
 
 ---
 
@@ -55,9 +60,15 @@ Two Python processes. Different organizations. Neither controls the authoritativ
 
 ---
 
-## What's new in 0.3.0
+## Field validation
 
-Release `0.3.0` moves the wire protocol to `0.3`, and **it is not wire-compatible with `0.2`**: upgrade both peers together. The [CHANGELOG](CHANGELOG.md) lists every breaking change and how to upgrade.
+Three development-environment tests with Shopware's Agentic Commerce Lab explored autonomous selling, signed negotiation exchanges and independently checkable evidence. They were a technical exploration, not production adoption, customer status or endorsement. Read the [A2CN × Shopware case study](https://a2cn.io/case-studies/shopware).
+
+---
+
+## What's new in 0.3
+
+Release `0.3.0` moved the wire protocol to `0.3`, and **it is not wire-compatible with `0.2`**: upgrade both peers together. The current release is `0.3.4`. The [CHANGELOG](CHANGELOG.md) lists every change, release by release, and how to upgrade.
 
 ### Protocol and records
 
@@ -102,6 +113,8 @@ Buyer agent creates a signed SessionInvitation
 The invitation is signed using the inviter's DID key (ES256 by default, EdDSA/Ed25519 also supported). The supplier can verify authenticity before activating any endpoint. This is the integration pattern for Fairmarkit and other procurement platforms that use supplier webhooks.
 
 ### Platform integration adapters
+
+The repository contains mapping helpers and setup documentation for enterprise and commerce systems. Their presence is not a claim of vendor endorsement, customer status or production certification. They ship in the source checkout, not in the published packages.
 
 **Fairmarkit:** `FairmakitEventParser` translates `BID_CREATED` webhook payloads into A2CN `goods_procurement` terms and translates agreed terms back into Fairmarkit's response API format for `POST /self-service/api/v3/responses/...`. Zero Fairmarkit platform changes required.
 
@@ -151,7 +164,7 @@ negotiation trail while keeping human oversight explicit and auditable.
 | Component | What it defines |
 |-----------|----------------|
 | **Discovery** | `/.well-known/a2cn-agent` — how agents find each other and advertise capabilities |
-| **Mandate verification** | Cryptographic proof an agent has authority to commit (W3C DIDs, two-tier system) |
+| **Mandate verification** | Cryptographic proof an agent has authority to commit (W3C DIDs, two-tier system). The reference servers support declared mandates and refuse DID-VC mandates; see [Conformance](#conformance) |
 | **Session Invitation** *(v0.2)* | Push-based pre-session handshake for parties without deployed endpoints |
 | **Offer exchange** | Canonical schema for offers, counteroffers, acceptances, rejections, withdrawals |
 | **Deal-type terms** *(v0.2)* | Normative schemas for `goods_procurement` and `saas_renewal` |
@@ -202,41 +215,86 @@ Neither protocol requires the other. Both remain independently usable.
 
 ## Quickstart
 
-From PyPI:
+Start with the published library for your language. Both packages are at release `0.3.4`. The [quickstart on a2cn.io](https://a2cn.io/docs/getting-started) has the same steps.
+
+### Python package
+
+Requires Python 3.11+. Install in an activated virtual environment.
 
 ```bash
 pip install a2cn
+python -c "import a2cn; print(a2cn.__version__, a2cn.PROTOCOL_VERSIONS)"
+a2cn-verify --help
 ```
 
-From source:
+This prints the installed release and its separate protocol-version axes, then the command-line verifier's options.
+
+### TypeScript package
+
+Requires Node.js 20.18.1+. The package is ESM only.
+
+```bash
+npm install @a2cn/a2cn
+```
+
+This example uses public package exports to sign and verify a canonical hash. Save it as `example.mjs` in your npm project and run `node example.mjs`:
+
+```js
+import {
+  PROTOCOL_VERSIONS, generateKeypair,
+  hashObject, signJws, verifyJws,
+} from "@a2cn/a2cn";
+console.log(PROTOCOL_VERSIONS.wire);
+const { privateKey, publicKey } = generateKeypair();
+const digest = hashObject({ total_minor: 10500000, currency: "USD" });
+const token = signJws(digest, privateKey);
+console.log(verifyJws(token, publicKey) === digest); // true
+```
+
+### Run full examples from source
+
+Installing a library does not run a complete negotiation demo. Use a source checkout for the bilateral examples, the MCP servers and the platform integrations. The commands use a POSIX shell; on Windows, activate Python with `.venv\Scripts\Activate.ps1`.
+
+Python:
 
 ```bash
 git clone https://github.com/A2CN-protocol/A2CN.git
 cd A2CN/reference-implementation/python
-pip install -e .
-
-# Optional: MCP server support (mcp_server.py)
-pip install -e '.[mcp]'
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
 
 # SaaS renewal demo (4-round bilateral negotiation)
 python examples/saas_renewal.py
-
-# Goods procurement with goods_procurement terms schema
-python examples/saas_renewal.py --deal-type goods_procurement
 
 # Session Invitation flow (Fairmarkit integration pattern)
 # Starts a configured supplier server on localhost:8001
 python examples/invitation_flow.py
 ```
 
-**Requirements:** Python 3.11+
+The SaaS renewal demo negotiates between two reference parties and compares their independently generated TransactionRecord hashes. The MCP server is not shipped in the package. From the checkout, install its optional dependencies with `pip install -e '.[mcp]'` and run `python mcp_server.py`.
+
+TypeScript:
+
+```bash
+git clone https://github.com/A2CN-protocol/A2CN.git
+cd A2CN/reference-implementation/typescript
+npm ci
+npx tsx examples/saas_renewal.ts
+```
+
+After `npm ci`, run `npx tsx src/mcp_server.ts` for the source MCP server. The MCP server, platform adapters and UBL export are not included in the published npm package. Running the TypeScript test suite requires Node.js 22.12+.
+
+Source commands follow `main`, which may advance independently of the published packages. Consult the [CHANGELOG](CHANGELOG.md) and pin a release tag when you need a reproducible source checkout.
 
 ### Verify a record
 
 Installing the Python package installs `a2cn-verify`: `pip install a2cn`, or
-`pip install ./reference-implementation/python` from a source checkout. Put a
-deal's TransactionRecord and its session's evidence record in one folder, and
-point the verifier at it:
+`pip install ./reference-implementation/python` from a source checkout. The npm
+package exposes library verifiers; it does not include this command. Put a
+deal's TransactionRecord and its session's evidence record in a folder you
+supply (installing the package does not create one), and point the verifier at
+it:
 
 ```bash
 a2cn-verify deal/                 # or: python -m a2cn.verify deal/
@@ -345,7 +403,18 @@ rather than platform-local implementation details.
 
 Full protocol specification: [`spec/a2cn-spec-v0.2.0.md`](spec/a2cn-spec-v0.2.0.md) — 6,300+ lines covering eight protocol components with normative JSON schemas, platform integration patterns across procurement, revenue, CLM, CPQ, renewal, and eSignature systems, and a complete four-round SaaS renewal walkthrough with concrete message envelopes.
 
-**Spec status:** v0.2.0. Passed four independent critique cycles. Verified against the Python and TypeScript reference implementations (3469 and 2839 tests).
+**Spec status:** draft. The file keeps the name `a2cn-spec-v0.2.0.md`, but it specifies wire `0.3`: the filename is not the wire version. It has passed four independent critique cycles and is verified against the Python and TypeScript reference implementations (3469 and 2839 tests).
+
+---
+
+## Conformance
+
+The reference servers advertise Level 1 and support declared mandates. They do not verify DID-VC mandates, refuse them at session establishment, and must not be presented as Level 2 implementations. Current implementation limits:
+
+- session-mandate expiry is checked at initiation, not on every act or commit;
+- live revocation, counterparty allow-lists and payment-term bounds are not enforced.
+
+The [conformance fixtures](spec/conformance-fixtures/) distinguish active normative behavior from documented known gaps, and the [cross-language vectors](spec/test-vectors/) hold both implementations to the same results.
 
 ---
 
@@ -420,7 +489,7 @@ A2CN/
 | End-to-end bilateral demo | ✓ Working — matching record hashes |
 | Invitation flow demo | ✓ Working — Fairmarkit BID_CREATED pattern |
 | AWAITING_HUMAN_APPROVAL state | ✓ Complete — high-value offers pause until signed approval receipt |
-| Deal type registry | ✓ Published — `a2cn.dev/registry/deal-types` |
+| Deal type registry | Core deal types defined in the specification; a hosted registry is not live yet |
 | A2A extension proposal | 🔄 In progress — joint proposal with Concordia Protocol |
 | Neutral third-party record custody | 📋 Planned |
 | Post-commitment lifecycle (`delivery_notice` / `delivery_acknowledged` / `dispute_notice` / `dispute_resolved`) | ✓ Complete — v0.2.0 |
@@ -428,7 +497,8 @@ A2CN/
 | UBL 2.1 invoice export from transaction records | ✓ Complete — `ubl_export.py` / `ubl_export.ts` |
 | TypeScript reference implementation | ✓ Complete — `reference-implementation/typescript/`, 2839 tests passing |
 | Session Evidence Record (Section 9A) | ✓ Complete — sealed evidence for every terminal outcome, including external-channel completion |
-| SDK (pip + npm) | ✓ Published — `pip install a2cn`, `npm install @a2cn/a2cn` |
+| SDK (pip + npm) | ✓ Published, release `0.3.4` — `pip install a2cn`, `npm install @a2cn/a2cn` |
+| Conformance | Level 1 advertised by the reference servers; see [Conformance](#conformance) |
 
 ---
 
