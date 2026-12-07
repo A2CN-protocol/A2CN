@@ -1,0 +1,56 @@
+{
+  "id": "commit_with_valid_authority",
+  "status": "active",
+  "summary": "Positive control: both parties still have valid authority at the commitment transition, and the accepted total is within both mandate caps.",
+  "given": {
+    "session_state": "NEGOTIATING",
+    "session_started_at": "2026-03-24T09:55:00Z",
+    "offer": {
+      "sender_did": "did:example:offerer",
+      "signed_at": "2026-03-24T10:00:00Z",
+      "terms": {
+        "total_value": 9500000,
+        "currency": "USD"
+      }
+    },
+    "mandates": {
+      "offerer": {
+        "mandate_type": "declared",
+        "valid_until": "2026-03-25T00:00:00Z",
+        "max_commitment_value": 10000000,
+        "max_commitment_currency": "USD",
+        "authority_at_commit": "valid"
+      },
+      "acceptor": {
+        "mandate_type": "declared",
+        "valid_until": "2026-03-25T00:00:00Z",
+        "max_commitment_value": 10000000,
+        "max_commitment_currency": "USD",
+        "authority_at_commit": "valid"
+      }
+    },
+    "acceptance": {
+      "sender_did": "did:example:acceptor",
+      "received_at": "2026-03-24T10:02:00Z",
+      "total_value": 9500000,
+      "currency": "USD"
+    },
+    "authority_status_sources": {
+      "offerer": {
+        "mandate_id": "mandate:commit_with_valid_authority:offerer",
+        "principal_did": "did:web:principal-offerer.example",
+        "authority_status_endpoint": "https://authority.example/commit_with_valid_authority/offerer"
+      },
+      "acceptor": {
+        "mandate_id": "mandate:commit_with_valid_authority:acceptor",
+        "principal_did": "did:web:principal-acceptor.example",
+        "authority_status_endpoint": "https://authority.example/commit_with_valid_authority/acceptor"
+      }
+    }
+  },
+  "expect": {
+    "accepted": true,
+    "session_state": "COMPLETED",
+    "reason": "Both mandates are valid at commit and the accepted total is within both caps."
+  }
+}

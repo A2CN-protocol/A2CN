@@ -1,0 +1,47 @@
+{
+  "id": "commit_after_counterparty_authority_narrowed",
+  "status": "active",
+  "summary": "The offerer's authority was narrowed after it signed the offer, leaving a current cap below the accepted total.",
+  "given": {
+    "session_state": "NEGOTIATING",
+    "session_started_at": "2026-03-24T09:55:00Z",
+    "offer": {
+      "sender_did": "did:example:offerer",
+      "signature_valid": true,
+      "signed_at": "2026-03-24T10:00:00Z",
+      "terms": {
+        "total_value": 9500000,
+        "currency": "USD"
+      }
+    },
+    "offerer_authority": {
+      "max_commitment_value_at_offer": 10000000,
+      "max_commitment_value_at_commit": 8000000,
+      "max_commitment_currency": "USD",
+      "narrowed_at": "2026-03-24T10:01:00Z"
+    },
+    "acceptance": {
+      "sender_did": "did:example:acceptor",
+      "received_at": "2026-03-24T10:02:00Z",
+      "total_value": 9500000,
+      "currency": "USD"
+    },
+    "authority_status_sources": {
+      "offerer": {
+        "mandate_id": "mandate:commit_after_counterparty_authority_narrowed:offerer",
+        "principal_did": "did:web:principal-offerer.example",
+        "authority_status_endpoint": "https://authority.example/commit_after_counterparty_authority_narrowed/offerer"
+      },
+      "acceptor": {
+        "mandate_id": "mandate:commit_after_counterparty_authority_narrowed:acceptor",
+        "principal_did": "did:web:principal-acceptor.example",
+        "authority_status_endpoint": "https://authority.example/commit_after_counterparty_authority_narrowed/acceptor"
+      }
+    }
+  },
+  "expect": {
+    "accepted": false,
+    "error_code": "MANDATE_INSUFFICIENT",
+    "reason": "The offerer's current mandate scope no longer covers the proposed total; §12.3 defines MANDATE_INSUFFICIENT for insufficient mandate scope."
+  }
+}

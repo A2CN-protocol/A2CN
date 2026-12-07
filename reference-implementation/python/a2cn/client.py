@@ -11,16 +11,21 @@ Implements the buyer-side agent:
 from __future__ import annotations
 
 import uuid
+import secrets
 from datetime import datetime, timezone, timedelta
-from typing import Any
+from typing import Any, Callable, Awaitable
 
 import httpx
 
+from a2cn.authority import (
+    AuthorityStatusError,
+    fetch_mandate_status_receipt,
+    verify_mandate_status_receipt,
+)
 from a2cn.crypto import (
     EllipticCurvePrivateKey,
     hash_object,
     sign_jws,
-    create_jwt,
 )
 from a2cn.messages import (
     PROTOCOL_ACT_VERSION,
@@ -28,10 +33,9 @@ from a2cn.messages import (
     protocol_act_object,
     signed_act_hash,
 )
-from a2cn.record import generate_transaction_record, A2CN_NAMESPACE
+from a2cn.record import generate_transaction_record
 from a2cn.session import (
     A2CNError,
-    Session,
     SessionState,
     check_fixed_money_params,
     check_session_versions,
@@ -62,15 +66,86 @@ class A2CNClient:
         mandate: dict,
         http_client: httpx.AsyncClient | None = None,
         auth_token: str | None = None,  # TODO v0.3: generate DID-based JWT locally
+        authority_status_provider: Callable[[dict, str], Awaitable[tuple[dict, Any]]] | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.agent_info = agent_info
         self.private_key = private_key
         self.mandate = mandate
         self._http = http_client or httpx.AsyncClient()
         self.auth_token = auth_token
+        self._authority_status_provider = authority_status_provider
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._authority_revisions: dict[tuple[str, str], tuple[int, str]] = {}
 
         # Session state maintained by the client
         self._sessions: dict[str, dict] = {}
+
+    async def _preflight_authority(self, session_id: str, terms: dict) -> None:
+        """Check the local mandate immediately before sending a signed act."""
+        mandate = self.mandate
+        now = self._clock()
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise A2CNError("MANDATE_INVALID", "Client clock must return a timezone-aware time", 403, session_id=session_id)
+        valid_until = mandate.get("valid_until")
+        try:
+            expiry = datetime.fromisoformat(valid_until.replace("Z", "+00:00"))
+            if expiry.tzinfo is None or expiry.utcoffset() is None:
+                raise ValueError
+        except (AttributeError, TypeError, ValueError):
+            raise A2CNError("MANDATE_INVALID", "Local mandate has no valid date-time valid_until", 403, session_id=session_id) from None
+        if now.astimezone(timezone.utc) >= expiry.astimezone(timezone.utc):
+            raise A2CNError("MANDATE_INVALID", f"Local mandate expired at {valid_until}", 403, session_id=session_id)
+
+        endpoint = mandate.get("authority_status_endpoint")
+        if endpoint is None:
+            raise A2CNError("AUTHORITY_STATUS_UNAVAILABLE", "Local mandate has no authority status endpoint", 503, session_id=session_id)
+        if mandate.get("agent_did") != self.agent_info.get("did") or not isinstance(mandate.get("agent_did"), str):
+            raise A2CNError("MANDATE_INVALID", "Local mandate is not bound to this agent DID", 403, session_id=session_id)
+        challenge = secrets.token_urlsafe(24)
+        try:
+            status = (
+                await self._authority_status_provider(mandate, challenge)
+                if self._authority_status_provider is not None
+                else await fetch_mandate_status_receipt(mandate, challenge=challenge)
+            )
+            if status[0].get("challenge") != challenge:
+                raise AuthorityStatusError("AUTHORITY_STATUS_INVALID", "Authority status receipt did not echo the request challenge")
+            # The endpoint can issue its receipt while the request is in flight.
+            # Validate at response time, including a mandate that expired while
+            # waiting for the endpoint.
+            now = self._clock()
+            if now.tzinfo is None or now.utcoffset() is None:
+                raise A2CNError("MANDATE_INVALID", "Client clock must return a timezone-aware time", 403, session_id=session_id)
+            if now.astimezone(timezone.utc) >= expiry.astimezone(timezone.utc):
+                raise A2CNError("MANDATE_INVALID", f"Local mandate expired at {valid_until}", 403, session_id=session_id)
+            current = verify_mandate_status_receipt(mandate, status[0], status[1], now)
+        except A2CNError:
+            raise
+        except AuthorityStatusError as exc:
+            raise A2CNError(exc.code, str(exc), exc.http_status, session_id=session_id) from exc
+        except Exception as exc:
+            raise A2CNError("AUTHORITY_STATUS_UNAVAILABLE", "Current local authority status could not be established", 503, session_id=session_id) from exc
+        authority_key = (mandate["principal_did"], mandate["mandate_id"])
+        revision = status[0]["revision"]
+        state_hash = hash_object({"status": status[0]["status"], "current_mandate": status[0]["current_mandate"]})
+        previous = self._authority_revisions.get(authority_key)
+        if previous and (revision < previous[0] or (revision == previous[0] and state_hash != previous[1])):
+            raise A2CNError("AUTHORITY_STATUS_STALE", "Local authority revision moved backwards or changed without advancing", 503, session_id=session_id)
+        self._authority_revisions[authority_key] = (revision, state_hash)
+        if status[0].get("status") == "revoked":
+            raise A2CNError("MANDATE_REVOKED", "Principal has revoked the local mandate", 403, session_id=session_id)
+        deal_type = self._sessions[session_id]["session_ack"].get("session_params_accepted", {}).get("deal_type")
+        if deal_type not in current.get("authorized_deal_types", []):
+            raise A2CNError("MANDATE_INSUFFICIENT", f"Local mandate no longer authorizes deal type {deal_type!r}", 403, session_id=session_id)
+        cap = current.get("max_commitment_value")
+        total = terms.get("total_value") if isinstance(terms, dict) else None
+        if cap is not None and total is not None and total > cap:
+            raise A2CNError("MANDATE_INSUFFICIENT", f"Commitment total_value {total} exceeds local mandate max_commitment_value {cap}", 403, session_id=session_id)
+        currency = current.get("max_commitment_currency")
+        actual_currency = terms.get("currency") if isinstance(terms, dict) else None
+        if currency and actual_currency != currency:
+            raise A2CNError("MANDATE_INVALID", "Commitment currency does not match the local mandate", 403, session_id=session_id)
 
     def _auth_headers(self) -> dict:
         if self.auth_token:
@@ -164,6 +239,7 @@ class A2CNClient:
         check_offer_money_params(
             state["session_ack"]["session_params_accepted"], terms, session_id=session_id
         )
+        await self._preflight_authority(session_id, terms)
         state["sequence_number"] += 1
         state["round_number"] += 1
 
@@ -255,6 +331,7 @@ class A2CNClient:
             session_id=session_id,
             message_id=offer.get("message_id"),
         )
+        await self._preflight_authority(session_id, offer.get("terms") or {})
         state["sequence_number"] += 1
         sequence_number = state["sequence_number"]
         round_number = state["round_number"]

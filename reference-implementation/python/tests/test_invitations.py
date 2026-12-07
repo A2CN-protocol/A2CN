@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 from dataclasses import asdict
-from datetime import datetime, timezone, timedelta
 
 from a2cn.invitation import InvitationStore
 from a2cn.crypto import generate_keypair, generate_ed25519_keypair, verify_invitation_signature

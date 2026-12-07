@@ -1,3 +1,4 @@
+import { SyntheticAuthoritySessionManager as SessionManager } from "./support/synthetic-authority.js";
 /**
  * The acceptance rebinds from the record alone (Sections 9.3 and 9.5).
  *
@@ -44,7 +45,7 @@ import {
   verifyTransactionRecord,
   verifyTransactionRecordReason,
 } from "../src/a2cn/record.js";
-import { Session, SessionManager, SessionState } from "../src/a2cn/session.js";
+import { Session, SessionState } from "../src/a2cn/session.js";
 import { INITIATOR_DID, RESPONDER_DID, makeDidDocument } from "./conftest.js";
 
 const { privateKey: INITIATOR_PRIVATE_KEY, publicKey: INITIATOR_PUBLIC_KEY } = generateKeypair();

@@ -36,7 +36,13 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: ${{ matrix.python }}
       - run: uv sync --frozen --all-extras
-      - run: uv run --frozen --all-extras python -m pytest -q
+      - run: uv run --frozen --all-extras ruff check .
+      - if: matrix.python == '3.11'
+        run: uv run --frozen --all-extras python -m pytest -q
+      - if: matrix.python == '3.13'
+        run: uv run --frozen --all-extras python -m pytest -q --cov --cov-report=term-missing --cov-report=json:.coverage.json
+      - if: matrix.python == '3.13'
+        run: uv run --frozen --all-extras python scripts/check_authority_coverage.py .coverage.json
 
   python-floors:
     name: Python 3.11 (lowest direct dependencies)
@@ -127,8 +133,9 @@ jobs:
           cache: npm
           cache-dependency-path: reference-implementation/typescript/package-lock.json
       - run: npm ci
+      - run: npm run lint
       - run: npx tsc --noEmit
-      - run: npm test
+      - run: npm run test:coverage
       - run: npm run build
       - run: npm pack --dry-run
       - run: npm pack --pack-destination "$RUNNER_TEMP"

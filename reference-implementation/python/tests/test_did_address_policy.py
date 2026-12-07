@@ -21,7 +21,7 @@ import respx
 import a2cn.did as did_module
 from a2cn.did import DidWebHostRefused, is_public_unicast, resolve_did_web
 from a2cn.verify import EXIT_UNFINISHED, EXIT_USAGE, EXIT_VERIFIED, run
-from tests.conftest import INITIATOR_DID, SERVER_DID, make_did_document
+from tests.conftest import SERVER_DID, make_did_document
 from a2cn.crypto import create_jwt, generate_ed25519_keypair, public_key_to_jwk
 
 VECTORS = Path(__file__).parents[3] / "spec" / "test-vectors"

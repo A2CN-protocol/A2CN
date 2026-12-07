@@ -304,6 +304,42 @@ describe("JsonSchemaValidation", () => {
   });
 });
 
+test.each([
+  ["delivery-notice", "delivery_notice"],
+  ["delivery-acknowledged", "delivery_acknowledged"],
+  ["dispute-notice", "dispute_notice"],
+  ["dispute-resolved", "dispute_resolved"],
+] as const)("%s rejects a body for a different session", async (endpoint, messageType) => {
+  const { client } = freshServer();
+  const sessionId = await createSession(client);
+  const body = { message_type: messageType, message_id: randomUUID(), session_id: "another-session" };
+  const response = await client.post(`/sessions/${sessionId}/${endpoint}`, { json: body, headers: h(body.message_id) });
+  expect(response.statusCode).toBe(400);
+  expect((response.json().error as Dict).code).toBe("SESSION_ID_MISMATCH");
+});
+
+test.each([
+  ["delivery-notice", "delivery_notice"],
+  ["delivery-acknowledged", "delivery_acknowledged"],
+  ["dispute-notice", "dispute_notice"],
+  ["dispute-resolved", "dispute_resolved"],
+] as const)("%s refuses an incomplete terminal record", async (endpoint, messageType) => {
+  const server = freshServer();
+  const sessionId = await createSession(server.client);
+  server.ctx.manager.getSession(sessionId)!.state = "COMPLETED";
+  server.ctx.sessionStore.save(sessionId, {
+    delivery_notice: {}, delivery_notice_message_id: "notice-1",
+    post_commitment_status: "DISPUTED", dispute_notice_message_id: "dispute-1",
+  });
+  const body = {
+    message_type: messageType, message_id: randomUUID(), session_id: sessionId,
+    transaction_record_hash: "hash", delivery_notice_message_id: "notice-1", dispute_notice_message_id: "dispute-1",
+  };
+  const response = await server.client.post(`/sessions/${sessionId}/${endpoint}`, { json: body, headers: h(body.message_id) });
+  expect(response.statusCode).toBe(500);
+  expect((response.json().error as Dict).code).toBe("INTERNAL_ERROR");
+});
+
 // ---------------------------------------------------------------------------
 // Helpers — complete a session with two clients (avoids SENDER_DID_MISMATCH)
 // ---------------------------------------------------------------------------
@@ -412,6 +448,23 @@ async function setupDisputedSession(clients: CompletionClients): Promise<[string
   const disputeNoticeId = r.json().dispute_notice_message_id as string;
   return [sessionId, recordHash, disputeNoticeId];
 }
+
+test.each(["wrong_notice", "wrong_record"] as const)("delivery acknowledgment rejects %s", async (change) => {
+  const clients = completionClients(freshServer());
+  const [sessionId, recordHash] = await completeSession(clients);
+  const notice = deliveryNoticeBody(sessionId, recordHash);
+  const stored = await clients.initiatorClient.post(`/sessions/${sessionId}/delivery-notice`, {
+    json: notice, headers: h(notice.message_id as string),
+  });
+  expect(stored.statusCode).toBe(200);
+  const ack = deliveryAckBody(sessionId, change === "wrong_record" ? "wrong-record" : recordHash,
+    change === "wrong_notice" ? "wrong-notice" : notice.message_id as string, true);
+  const response = await clients.initiatorClient.post(`/sessions/${sessionId}/delivery-acknowledged`, {
+    json: ack, headers: h(ack.message_id as string),
+  });
+  expect(response.statusCode).toBe(409);
+  expect((response.json().error as Dict).code).toBe(change === "wrong_notice" ? "INVALID_REFERENCE" : "INVALID_RECORD_HASH");
+});
 
 function disputeResolvedBody(
   sessionId: string,

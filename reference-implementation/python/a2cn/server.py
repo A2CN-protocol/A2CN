@@ -28,13 +28,12 @@ import logging
 import os
 import time
 import uuid
-from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Any
 
 import httpx
 import jwt as pyjwt
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
 from a2cn.session import Session, SessionManager, SessionState, A2CNError, _now
@@ -45,7 +44,6 @@ from a2cn.fulfillment import build_fulfillment_attestation
 from a2cn.messages import (
     PROTOCOL_ACT_VERSION,
     WebhookPayload,
-    InvitationStatus,
     INVITATION_NOT_FOUND,
     INVITATION_EXPIRED,
     INVITATION_ALREADY_ANSWERED,
@@ -60,14 +58,15 @@ from a2cn.crypto import (
     verify_jwt,
     verify_invitation_signature,
 )
+from a2cn.authority import AuthorityStatusError, fetch_mandate_status_receipt
 from a2cn.did import (
     DidDocumentIdMismatch,
     check_url_host,
     did_document_is_for,
-    require_did_document_for,
     get_public_key,
     get_verification_method,
     public_address_client,
+    require_did_document_for,
     resolve_did_web,
 )
 from a2cn.session_store import InMemorySessionStore, SessionStore
@@ -418,6 +417,7 @@ async def get_discovery() -> Response:
         "conformance_level": 1,
         "deal_types": cfg.get("deal_types", ["saas_renewal"]),
         "mandate_methods": ["declared"],
+        "authority_profile": "principal-status-lease-v1",
         "endpoint": agent_info.get("endpoint", ""),
         "agent_id": agent_info.get("agent_id", ""),
         "verification_method": agent_info.get("verification_method", ""),
@@ -466,13 +466,13 @@ async def create_session(request: Request, _jwt: dict = Depends(verify_jwt_auth)
 
     # Validate mandate
     mandate = body.get("initiator_mandate", {})
-    mandate_error = _validate_mandate(mandate, session_params)
+    mandate_error = _validate_mandate(mandate, session_params, now=manager.current_time())
     if mandate_error:
         return error_response("MANDATE_INVALID", mandate_error, 403, message_id=message_id)
 
     # Build SessionAck
     session_id = str(uuid.uuid4())
-    now = _now()
+    now = manager.current_time_iso()
 
     responder_info = cfg.get("agent_info", {})
     responder_mandate = cfg.get("mandate", {})
@@ -508,7 +508,7 @@ async def create_session(request: Request, _jwt: dict = Depends(verify_jwt_auth)
         session_ack["session_params_accepted"]["basis"] = session_params["basis"]
 
     # Create session
-    session = manager.create_session(session_id, body, session_ack, now)
+    manager.create_session(session_id, body, session_ack, now)
 
     manager.store_init_response(message_id, session_ack)
     return a2cn_response(session_ack, 201)
@@ -551,7 +551,35 @@ async def send_message(session_id: str, request: Request,
     message_id = body.get("message_id", "")
 
     try:
-        response = manager.process_message(session, body)
+        # A retry of an already processed act must not depend on current
+        # availability of either party's authority endpoint.
+        if message_id in session._processed_messages:
+            if body_sender_did not in (session.initiator_info.get("did"), session.responder_info.get("did")) or body_sender_did != _jwt.get("iss"):
+                raise A2CNError("UNAUTHORIZED_SENDER", "Sender is not a party to this session", 403, session_id=session_id)
+            return a2cn_response(session._processed_messages[message_id])
+        authority_statuses = {}
+        if body.get("message_type") in ("offer", "counteroffer"):
+            sender_did = body.get("sender_did")
+            if sender_did == session.initiator_info.get("did"):
+                role = "initiator"
+            elif sender_did == session.responder_info.get("did"):
+                role = "responder"
+            else:
+                role = None
+            if role is not None:
+                manager._enforce_mandate_current(session, role, body)
+                status = await _fetch_authority_status(session, role)
+                if status is not None:
+                    authority_statuses[role] = status
+        elif body.get("message_type") == "acceptance":
+            for role in ("initiator", "responder"):
+                manager._enforce_mandate_current(session, role, body)
+            commitment = {"session_id": session_id, "offer_hash": body.get("accepted_protocol_act_hash")}
+            for role in ("initiator", "responder"):
+                status = await _fetch_authority_status(session, role, commitment=commitment)
+                if status is not None:
+                    authority_statuses[role] = status
+        response = manager.process_message(session, body, authority_statuses=authority_statuses)
     except A2CNError as exc:
         return error_response(exc.code, exc.message, exc.http_status, exc.detail, exc.session_id, exc.message_id)
 
@@ -562,6 +590,37 @@ async def send_message(session_id: str, request: Request,
             asyncio.create_task(_fire_terminal_webhook(session, webhook_url))
 
     return a2cn_response(response)
+
+
+async def _fetch_authority_status(session: Session, role: str, *, commitment: dict | None = None) -> tuple[dict, Any] | None:
+    """Fetch a mandate's live status and resolve its principal key for this check only."""
+    mandate = session.initiator_mandate if role == "initiator" else session.responder_mandate
+    endpoint = mandate.get("authority_status_endpoint")
+    if endpoint is None:
+        return None
+    try:
+        principal_did = mandate.get("principal_did")
+        if not isinstance(principal_did, str) or not principal_did:
+            raise ValueError("mandate principal_did is missing")
+        # A session's act keys may be pinned, but principal status keys must
+        # follow the current DID document so key removal takes effect.
+        return await fetch_mandate_status_receipt(
+            mandate,
+            allow_private_hosts=ALLOW_PRIVATE_HOSTS,
+            commitment=commitment,
+        )
+    except AuthorityStatusError as exc:
+        raise A2CNError(exc.code, str(exc), exc.http_status, session_id=session.session_id) from exc
+    except A2CNError:
+        raise
+    except Exception as exc:
+        logger.warning("Could not establish current authority for %s in session %s: %s", role, session.session_id, exc)
+        raise A2CNError(
+            "AUTHORITY_STATUS_UNAVAILABLE",
+            f"Current authority status for {role} could not be established",
+            503,
+            session_id=session.session_id,
+        ) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -609,8 +668,21 @@ async def post_approval_receipt(session_id: str, request: Request,
         # Every check that needs no key runs first, so a receipt that fails one
         # never causes the approver's DID document to be fetched.
         approver = manager.check_approval_receipt(session, body)
+        authority_statuses = {}
+        pending = session._pending_acceptance
+        commitment = ({"session_id": session_id, "offer_hash": pending.get("accepted_protocol_act_hash")} if pending else None)
+        for role in ("initiator", "responder"):
+            status = await _fetch_authority_status(session, role, commitment=commitment)
+            if status is not None:
+                authority_statuses[role] = status
+        manager.validate_authority_for_pending_acceptance(session, authority_statuses)
         did_document = await _resolve_approver_did_document(approver)
-        response = manager.apply_approval_receipt(session, body, approver_did_document=did_document)
+        response = manager.apply_approval_receipt(
+            session,
+            body,
+            approver_did_document=did_document,
+            authority_statuses=authority_statuses,
+        )
     except A2CNError as exc:
         return error_response(exc.code, exc.message, exc.http_status, exc.detail, exc.session_id, exc.message_id)
 
@@ -1399,7 +1471,12 @@ def _require(body: dict, fields: list[str]) -> None:
             raise A2CNError("INTERNAL_ERROR", f"Missing required field: {f!r}", 400)
 
 
-def _validate_mandate(mandate: dict, session_params: dict) -> str | None:
+def _validate_mandate(
+    mandate: dict,
+    session_params: dict,
+    *,
+    now: datetime | None = None,
+) -> str | None:
     """Tier 1 (declared) mandate validation. Returns error string or None.
 
     A Tier 2 (did_vc) mandate is not verified by this implementation, so it is
@@ -1418,10 +1495,30 @@ def _validate_mandate(mandate: dict, session_params: dict) -> str | None:
         )
 
     if mandate_type == "declared":
+        mandate_id = mandate.get("mandate_id")
+        authority_endpoint = mandate.get("authority_status_endpoint")
+        if mandate_id is not None:
+            if not isinstance(mandate_id, str) or not mandate_id:
+                return "Invalid mandate_id"
+        if authority_endpoint is not None:
+            if mandate_id is None:
+                return "authority_status_endpoint requires mandate_id"
+            if not isinstance(authority_endpoint, str) or not authority_endpoint:
+                return "Invalid authority_status_endpoint"
+            try:
+                endpoint_url = httpx.URL(authority_endpoint)
+                if endpoint_url.scheme != "https" or not endpoint_url.host or endpoint_url.username or endpoint_url.password or endpoint_url.fragment:
+                    return "authority_status_endpoint must be an HTTPS URL without user information or fragment"
+                check_url_host(authority_endpoint, allow_private_hosts=ALLOW_PRIVATE_HOSTS)
+            except Exception:
+                return "Invalid authority_status_endpoint"
         valid_until = mandate.get("valid_until", "")
         try:
             expiry = datetime.fromisoformat(valid_until.replace("Z", "+00:00"))
-            if expiry < datetime.now(timezone.utc):
+            current_time = now or datetime.now(timezone.utc)
+            if expiry.tzinfo is None or expiry.utcoffset() is None:
+                return "Invalid valid_until format"
+            if expiry <= current_time:
                 return f"Mandate expired at {valid_until}"
         except (ValueError, AttributeError):
             return "Invalid valid_until format"

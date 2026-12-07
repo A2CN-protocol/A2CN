@@ -24,7 +24,7 @@ import {
   verifyJwt,
   verifyInvitationSignature,
 } from "../src/a2cn/crypto.js";
-import { SessionManager } from "../src/a2cn/session.js";
+import { SyntheticAuthoritySessionManager as SessionManager } from "../tests/support/synthetic-authority.js";
 import { generateTransactionRecord, A2CN_NAMESPACE } from "../src/a2cn/record.js";
 import type { Dict } from "../src/a2cn/messages.js";
 

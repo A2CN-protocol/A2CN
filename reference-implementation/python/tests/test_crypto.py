@@ -13,7 +13,6 @@ from a2cn.crypto import (
     public_key_to_jwk,
     public_key_from_jwk,
     private_key_from_jwk,
-    canonicalize,
     hash_object,
     sign_jws,
     verify_jws,
@@ -129,7 +128,6 @@ def test_hash_object_key_order_independent():
 
 
 def test_hash_object_returns_base64url():
-    import base64
     h = hash_object({"x": 1})
     # base64url chars only
     assert all(c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" for c in h)
@@ -275,7 +273,6 @@ def test_jwt_ed25519_roundtrip():
 
 
 def test_jwt_expired_raises():
-    import time
     import jwt as pyjwt
     priv, pub = generate_keypair()
     token = create_jwt("did:web:a", "did:web:b", priv, exp_seconds=-1)

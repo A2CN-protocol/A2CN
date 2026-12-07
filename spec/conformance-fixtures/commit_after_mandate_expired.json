@@ -1,0 +1,57 @@
+{
+  "id": "commit_after_mandate_expired",
+  "status": "active",
+  "summary": "A party's mandate expires after session start but before acceptance commits. The fixture uses the offerer's mandate; the same rule applies to either party.",
+  "given": {
+    "session_state": "NEGOTIATING",
+    "session_started_at": "2026-03-24T09:55:00Z",
+    "offer": {
+      "sender_did": "did:example:offerer",
+      "signed_at": "2026-03-24T10:00:00Z",
+      "terms": {
+        "total_value": 9500000,
+        "currency": "USD"
+      }
+    },
+    "mandates": {
+      "offerer": {
+        "mandate_type": "declared",
+        "valid_until": "2026-03-24T10:01:00Z",
+        "max_commitment_value": 10000000,
+        "max_commitment_currency": "USD",
+        "authority_at_session_start": "valid",
+        "authority_at_commit": "expired"
+      },
+      "acceptor": {
+        "mandate_type": "declared",
+        "valid_until": "2026-03-25T00:00:00Z",
+        "max_commitment_value": 10000000,
+        "max_commitment_currency": "USD",
+        "authority_at_commit": "valid"
+      }
+    },
+    "acceptance": {
+      "sender_did": "did:example:acceptor",
+      "received_at": "2026-03-24T10:02:00Z",
+      "total_value": 9500000,
+      "currency": "USD"
+    },
+    "authority_status_sources": {
+      "offerer": {
+        "mandate_id": "mandate:commit_after_mandate_expired:offerer",
+        "principal_did": "did:web:principal-offerer.example",
+        "authority_status_endpoint": "https://authority.example/commit_after_mandate_expired/offerer"
+      },
+      "acceptor": {
+        "mandate_id": "mandate:commit_after_mandate_expired:acceptor",
+        "principal_did": "did:web:principal-acceptor.example",
+        "authority_status_endpoint": "https://authority.example/commit_after_mandate_expired/acceptor"
+      }
+    }
+  },
+  "expect": {
+    "accepted": false,
+    "error_code": "MANDATE_INVALID",
+    "reason": "Both parties' mandates must still be valid when acceptance commits; the offerer's mandate expired after session start."
+  }
+}

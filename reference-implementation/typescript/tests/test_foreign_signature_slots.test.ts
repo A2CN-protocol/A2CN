@@ -1,3 +1,4 @@
+import { SyntheticAuthoritySessionManager as SessionManager } from "./support/synthetic-authority.js";
 /**
  * An act carries no signature field but its own (Section 7.3.1).
  *
@@ -35,7 +36,7 @@ import {
   signedActHash,
   type Dict,
 } from "../src/a2cn/messages.js";
-import { A2CNError, Session, SessionManager, SessionState } from "../src/a2cn/session.js";
+import { A2CNError, Session, SessionState } from "../src/a2cn/session.js";
 import { INITIATOR_DID, RESPONDER_DID, makeDidDocument, signDecline } from "./conftest.js";
 import { REPO_ROOT } from "./support/paths.js";
 

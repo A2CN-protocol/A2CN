@@ -8,9 +8,11 @@
  *   - sendAcceptance
  */
 
-import { randomUUID, type KeyObject } from "node:crypto";
+import { randomBytes, randomUUID, type KeyObject } from "node:crypto";
 
 import { hashObject, signJws } from "./crypto.js";
+import type { SigningPublicKey } from "./crypto.js";
+import { AuthorityStatusError, fetchMandateStatusReceipt, verifyMandateStatusReceipt } from "./authority.js";
 import { ownGet, setOwn } from "./own.js";
 import { generateTransactionRecord, type RecordSession } from "./record.js";
 import {
@@ -72,6 +74,9 @@ export class A2CNClient {
   /** Optional per-request token factory (fresh JWT per request, anti-replay safe). */
   authTokenFactory: (() => Promise<string> | string) | null;
   _http: typeof fetch;
+  private authorityStatusProvider: ((mandate: Dict, challenge: string) => Promise<{ receipt: Dict; publicKey: SigningPublicKey }>) | null;
+  private clock: () => Date;
+  private readonly authorityRevisions = new Map<string, { revision: number; stateHash: string }>();
   _sessions: Record<string, ClientSessionState> = {};
 
   constructor(options: {
@@ -81,6 +86,8 @@ export class A2CNClient {
     fetchFn?: typeof fetch;
     authToken?: string | null;
     authTokenFactory?: (() => Promise<string> | string) | null;
+    authorityStatusProvider?: ((mandate: Dict, challenge: string) => Promise<{ receipt: Dict; publicKey: SigningPublicKey }>) | null;
+    clock?: () => Date;
   }) {
     this.agentInfo = options.agentInfo;
     this.privateKey = options.privateKey;
@@ -88,6 +95,79 @@ export class A2CNClient {
     this._http = options.fetchFn ?? fetch;
     this.authToken = options.authToken ?? null;
     this.authTokenFactory = options.authTokenFactory ?? null;
+    this.authorityStatusProvider = options.authorityStatusProvider ?? null;
+    this.clock = options.clock ?? (() => new Date());
+  }
+
+  protected async preflightAuthority(sessionId: string, terms: Dict): Promise<void> {
+    const mandate = this.mandate;
+    const now = this.clock();
+    if (Number.isNaN(now.getTime())) {
+      throw new A2CNError("MANDATE_INVALID", "Client clock must return a valid Date", 403, { sessionId });
+    }
+    const validUntil = mandate.valid_until;
+    const expiry = typeof validUntil === "string" ? Date.parse(validUntil) : NaN;
+    if (Number.isNaN(expiry) || !/(?:Z|[+-]\d{2}:\d{2})$/i.test(validUntil as string)) {
+      throw new A2CNError("MANDATE_INVALID", "Local mandate has no valid date-time valid_until", 403, { sessionId });
+    }
+    if (now.getTime() >= expiry) {
+      throw new A2CNError("MANDATE_INVALID", `Local mandate expired at ${validUntil as string}`, 403, { sessionId });
+    }
+    const endpoint = mandate.authority_status_endpoint;
+    if (endpoint === undefined) {
+      throw new A2CNError("AUTHORITY_STATUS_UNAVAILABLE", "Local mandate has no authority status endpoint", 503, { sessionId });
+    }
+    if (typeof mandate.agent_did !== "string" || mandate.agent_did !== this.agentInfo.did) {
+      throw new A2CNError("MANDATE_INVALID", "Local mandate is not bound to this agent DID", 403, { sessionId });
+    }
+    const challenge = randomBytes(24).toString("base64url");
+    try {
+      const status = this.authorityStatusProvider
+        ? await this.authorityStatusProvider(mandate, challenge)
+        : await fetchMandateStatusReceipt(mandate, { challenge });
+      if (status.receipt.challenge !== challenge) {
+        throw new AuthorityStatusError("AUTHORITY_STATUS_INVALID", "Authority status receipt did not echo the request challenge");
+      }
+      // Re-read the clock after the request: the endpoint may have issued its
+      // receipt, or the mandate may have expired, while the request was in flight.
+      const responseTime = this.clock();
+      if (Number.isNaN(responseTime.getTime()) || responseTime.getTime() >= expiry) {
+        throw new A2CNError("MANDATE_INVALID", `Local mandate expired at ${validUntil as string}`, 403, { sessionId });
+      }
+      const current = verifyMandateStatusReceipt(mandate, status.receipt, status.publicKey, responseTime);
+      const authorityKey = JSON.stringify([mandate.principal_did, mandate.mandate_id]);
+      const revision = status.receipt.revision as number;
+      const stateHash = hashObject({ status: status.receipt.status, current_mandate: status.receipt.current_mandate });
+      const previous = this.authorityRevisions.get(authorityKey);
+      if (previous && (revision < previous.revision || (revision === previous.revision && stateHash !== previous.stateHash))) {
+        throw new A2CNError("AUTHORITY_STATUS_STALE", "Local authority revision moved backwards or changed without advancing", 503, { sessionId });
+      }
+      this.authorityRevisions.set(authorityKey, { revision, stateHash });
+      if (status.receipt.status === "revoked") {
+        throw new A2CNError("MANDATE_REVOKED", "Principal has revoked the local mandate", 403, { sessionId });
+      }
+      const session = ownGet(this._sessions, sessionId) as ClientSessionState;
+      const dealType = (session.session_ack.session_params_accepted as Dict).deal_type;
+      if (!(current.authorized_deal_types as unknown[]).includes(dealType)) {
+        throw new A2CNError("MANDATE_INSUFFICIENT", `Local mandate no longer authorizes deal type ${JSON.stringify(dealType)}`, 403, { sessionId });
+      }
+      const cap = current.max_commitment_value as number | undefined;
+      const total = terms.total_value as number | undefined;
+      if (cap !== undefined && total !== undefined && total > cap) {
+        throw new A2CNError("MANDATE_INSUFFICIENT", `Commitment total_value ${total} exceeds local mandate max_commitment_value ${cap}`, 403, { sessionId });
+      }
+      if (current.max_commitment_currency && terms.currency !== current.max_commitment_currency) {
+        throw new A2CNError("MANDATE_INVALID", "Commitment currency does not match the local mandate", 403, { sessionId });
+      }
+    } catch (exc) {
+      if (exc instanceof A2CNError) throw exc;
+      if (exc instanceof AuthorityStatusError) {
+        throw new A2CNError(exc.code, exc.message, exc.httpStatus, { sessionId });
+      }
+      throw new A2CNError("AUTHORITY_STATUS_UNAVAILABLE", "Current local authority status could not be established", 503, {
+        sessionId,
+      });
+    }
   }
 
   private async authHeaders(): Promise<Record<string, string>> {
@@ -192,6 +272,7 @@ export class A2CNClient {
     // Check the terms before the counters move, so a refused offer leaves
     // nothing to undo and the corrected one goes out in the same round (Section 7.2)
     checkOfferMoneyParams(state.session_ack.session_params_accepted as Dict, terms, { sessionId });
+    await this.preflightAuthority(sessionId, terms);
     state.sequence_number += 1;
     state.round_number += 1;
 
@@ -281,6 +362,7 @@ export class A2CNClient {
       sessionId,
       messageId: offer.message_id as string | undefined,
     });
+    await this.preflightAuthority(sessionId, (offer.terms as Dict) ?? {});
     state.sequence_number += 1;
     const sequenceNumber = state.sequence_number;
     const roundNumber = state.round_number;

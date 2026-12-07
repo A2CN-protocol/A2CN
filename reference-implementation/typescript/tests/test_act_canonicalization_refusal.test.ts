@@ -1,3 +1,4 @@
+import { SyntheticAuthoritySessionManager as SessionManager } from "./support/synthetic-authority.js";
 /**
  * An act that cannot be canonicalized is refused, never an internal error.
  *
@@ -15,7 +16,7 @@ import { expect, test } from "vitest";
 import { hashObject, signJws } from "../src/a2cn/crypto.js";
 import { A2CNError } from "../src/a2cn/errors.js";
 import type { Dict } from "../src/a2cn/messages.js";
-import { SessionManager } from "../src/a2cn/session.js";
+
 import { INITIATOR_DID, freshServer, makeSessionInit } from "./conftest.js";
 import { REPO_ROOT } from "./support/paths.js";
 

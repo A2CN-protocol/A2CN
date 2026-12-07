@@ -23,7 +23,7 @@
   },
   "expect": {
     "accepted": false,
-    "error_code": "MANDATE_INVALID",
+    "error_code": "MANDATE_INSUFFICIENT",
     "reason": "Authority comes from mandate scope only; reputation cannot raise commitment limits."
   }
 }

@@ -1,3 +1,4 @@
+import { SyntheticAuthoritySessionManager as SessionManager } from "./support/synthetic-authority.js";
 /**
  * agreed_terms binds to the signed final offer (Sections 9.3 and 9.5).
  *
@@ -34,7 +35,7 @@ import {
   verifyTransactionRecord,
   verifyTransactionRecordReason,
 } from "../src/a2cn/record.js";
-import { SessionManager, SessionState } from "../src/a2cn/session.js";
+import { SessionState } from "../src/a2cn/session.js";
 import { PROTOCOL_ACT_VERSION, signedActHash, type Dict } from "../src/a2cn/messages.js";
 import { INITIATOR_DID, RESPONDER_DID, makeDidDocument } from "./conftest.js";
 import { REPO_ROOT } from "./support/paths.js";

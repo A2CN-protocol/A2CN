@@ -17,9 +17,8 @@ import {
   verifyJws,
   b64urlDecode,
 } from "../src/a2cn/crypto.js";
-import { createServerContext } from "../src/a2cn/server.js";
 import { DID_RESOLUTION_TIMEOUT_MS, publicAddressFetch, resolveDidWeb } from "../src/a2cn/did.js";
-import type { Dict } from "../src/a2cn/messages.js";
+import { PROTOCOL_ACT_VERSION, signedActHash, type Dict } from "../src/a2cn/messages.js";
 import {
   INITIATOR_DID,
   RESPONDER_DID,
@@ -71,6 +70,26 @@ test("session init returns 201", async () => {
   expect(data.message_type).toBe("session_ack");
   expect("session_id" in data).toBe(true);
   expect(data.current_turn).toBe("initiator");
+});
+
+test("declared responder counterparty allowlist gap is observable", async () => {
+  const fixture = freshServer();
+  const allowed = ["did:web:approved-buyer.example"];
+  fixture.ctx.configureResponder({
+    ...fixture.responderConfig,
+    mandate: { ...(fixture.responderConfig.mandate as Dict), allowed_counterparties: allowed },
+  });
+  const body = makeSessionInit();
+  expect(allowed).not.toContain((body.initiator as Dict).did);
+
+  const response = await fixture.client.post("/sessions", {
+    json: body,
+    headers: initHeaders(body.message_id as string),
+  });
+
+  // `counterparty_outside_allowed_list` records this as a known gap: the
+  // declared mandate profile does not define or enforce this field today.
+  expect(response.statusCode).toBe(201);
 });
 
 test("session init accepts ed25519 jwt", async () => {
@@ -516,6 +535,150 @@ test("send offer succeeds", async () => {
   expect(r.statusCode).toBe(200);
 });
 
+test("acceptance route rechecks counterparty authority at commit", async () => {
+  const fixture = freshServer();
+  const responderClient = fixture.makeResponderClient();
+  const initiatorMandateId = "route-test-initiator-grant";
+  const responderMandateId = "route-test-responder-grant";
+  const body = makeSessionInit();
+  const initiatorMandate: Dict = body.initiator_mandate as Dict;
+  Object.assign(initiatorMandate, {
+    mandate_id: initiatorMandateId,
+    agent_did: INITIATOR_DID,
+    authority_status_endpoint: "https://example.com/initiator-status",
+    valid_until: "2035-01-01T00:00:00Z",
+  });
+  const responderMandate = fixture.responderConfig.mandate as Dict;
+  const updatedResponderMandate: Dict = {
+    ...responderMandate,
+    mandate_id: responderMandateId,
+    agent_did: RESPONDER_DID,
+    authority_status_endpoint: "https://example.com/responder-status",
+    valid_until: "2035-01-01T00:00:00Z",
+  };
+  fixture.ctx.configureResponder({ ...fixture.responderConfig, mandate: updatedResponderMandate });
+
+  const sessionResponse = await fixture.client.post("/sessions", {
+    json: body,
+    headers: initHeaders(body.message_id as string),
+  });
+  expect(sessionResponse.statusCode).toBe(201);
+  const sessionId = sessionResponse.json().session_id as string;
+  const calls: Record<string, number> = { initiator: 0, responder: 0 };
+  let didCalls = 0;
+
+  fixture.ctx.publicFetchFn = (async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    if (!url.searchParams.has("mandate_id")) {
+      didCalls += 1;
+      const document = url.hostname === "techcorp.example" ? fixture.initiatorDidDoc : fixture.responderDidDoc;
+      return new Response(JSON.stringify(document), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    const mandateId = url.searchParams.get("mandate_id");
+    const challenge = url.searchParams.get("challenge") ?? "";
+    const role = mandateId === initiatorMandateId ? "initiator" : "responder";
+    calls[role] += 1;
+    const mandate = role === "initiator" ? initiatorMandate : updatedResponderMandate;
+    const status = role === "initiator" && calls[role] > 1 ? "revoked" : "active";
+    const revision = status === "revoked" ? 2 : 1;
+    const principalDid = mandate.principal_did as string;
+    const verificationMethod = `${principalDid}#${role === "initiator" ? "key-1" : "key-2026-01"}`;
+    const now = new Date();
+    const issuedAt = new Date(Math.floor(now.getTime() / 1000) * 1000);
+    const receipt: Dict = {
+      artifact_type: "MandateStatusReceipt",
+      mandate_id: mandate.mandate_id,
+      principal_did: principalDid,
+      agent_id: mandate.agent_id,
+      agent_did: mandate.agent_did,
+      revision,
+      status,
+      challenge,
+      current_mandate: {
+        mandate_id: mandate.mandate_id,
+        principal_did: principalDid,
+        agent_id: mandate.agent_id,
+        agent_did: mandate.agent_did,
+        authorized_deal_types: [...(mandate.authorized_deal_types as string[])],
+        max_commitment_value: mandate.max_commitment_value,
+        max_commitment_currency: mandate.max_commitment_currency,
+        valid_until: mandate.valid_until,
+      },
+      issued_at: issuedAt.toISOString().replace(/\.000Z$/, "Z"),
+      expires_at: new Date(issuedAt.getTime() + 30_000).toISOString().replace(/\.000Z$/, "Z"),
+      verification_method: verificationMethod,
+    };
+    receipt.signature = signJws(
+      hashObject(receipt),
+      role === "initiator" ? fixture.initiatorKeypair.privateKey : fixture.responderKeypair.privateKey,
+      verificationMethod,
+    );
+    return new Response(JSON.stringify(receipt), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+
+  const offer = makeOfferMsg(sessionId, 1, 1, INITIATOR_DID, fixture.initiatorKeypair.privateKey);
+  const offerResponse = await fixture.client.post(`/sessions/${sessionId}/messages`, {
+    json: offer,
+    headers: initHeaders(offer.message_id as string),
+  });
+  expect(offerResponse.statusCode).toBe(200);
+
+  const statusFetch = fixture.ctx.publicFetchFn;
+  fixture.ctx.publicFetchFn = (async () => { throw new Error("authority endpoint is unavailable"); }) as typeof fetch;
+  const retry = await fixture.client.post(`/sessions/${sessionId}/messages`, {
+    json: offer, headers: initHeaders(offer.message_id as string),
+  });
+  expect(retry.statusCode).toBe(200);
+  expect(retry.json()).toEqual(offerResponse.json());
+  const storedSession = fixture.ctx.manager.getSession(sessionId)!;
+  const originalExpiry = storedSession.initiator_mandate.valid_until;
+  storedSession.initiator_mandate.valid_until = "2020-01-01T00:00:00Z";
+  const expiredOffer = makeOfferMsg(sessionId, 2, 2, INITIATOR_DID, fixture.initiatorKeypair.privateKey);
+  const expired = await fixture.client.post(`/sessions/${sessionId}/messages`, {
+    json: expiredOffer, headers: initHeaders(expiredOffer.message_id as string),
+  });
+  expect(expired.statusCode).toBe(403);
+  expect((expired.json().error as Dict).code).toBe("MANDATE_INVALID");
+  storedSession.initiator_mandate.valid_until = originalExpiry;
+  fixture.ctx.publicFetchFn = statusFetch;
+
+  const verificationMethod = `${RESPONDER_DID}#key-2026-01`;
+  const acceptance: Dict = {
+    message_type: "acceptance",
+    message_id: randomUUID(),
+    session_id: sessionId,
+    in_reply_to: offer.message_id,
+    round_number: 1,
+    sequence_number: 2,
+    accepted_offer_id: offer.message_id,
+    accepted_protocol_act_hash: offer.protocol_act_hash,
+    sender_did: RESPONDER_DID,
+    sender_agent_id: "acme-agent",
+    sender_verification_method: verificationMethod,
+    timestamp: "2026-03-24T10:05:00Z",
+  };
+  acceptance.acceptance_signature = signJws(
+    signedActHash(acceptance, { versionWhenAbsent: PROTOCOL_ACT_VERSION }) as string,
+    fixture.responderKeypair.privateKey,
+    verificationMethod,
+  );
+  const response = await responderClient.post(`/sessions/${sessionId}/messages`, {
+    json: acceptance,
+    headers: initHeaders(acceptance.message_id as string),
+  });
+
+  expect(response.statusCode).toBe(403);
+  expect((response.json().error as Dict).code).toBe("MANDATE_REVOKED");
+  expect(calls).toEqual({ initiator: 2, responder: 1 });
+  expect(didCalls).toBe(3);
+  const state = (await fixture.client.get(`/sessions/${sessionId}`)).json();
+  expect(state.state).toBe("NEGOTIATING");
+  expect(state.sequence_number).toBe(1);
+});
+
 test("not your turn", async () => {
   const fixture = freshServer();
   const sessionId = await createSession(fixture.client);
@@ -604,7 +767,7 @@ async function pausedOverHttp(
   });
   expect(offerR.statusCode).toBe(200);
   expect(offerR.json().state).toBe("AWAITING_HUMAN_APPROVAL");
-  return { client, sessionId, offer, mandate: body.initiator_mandate as Dict, initiatorKeypair };
+  return { client, sessionId, offer, mandate: ctx.manager.getSession(sessionId)!.initiator_mandate, initiatorKeypair };
 }
 
 function httpReceipt(

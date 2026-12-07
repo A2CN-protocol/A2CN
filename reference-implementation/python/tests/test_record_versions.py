@@ -35,7 +35,8 @@ from a2cn.record import (
     generate_transaction_record,
     verify_transaction_record,
 )
-from a2cn.session import Session, SessionManager, SessionState
+from a2cn.session import Session, SessionState
+from tests.synthetic_authority import SyntheticAuthoritySessionManager as SessionManager
 
 REPO_ROOT = Path(__file__).parents[3]
 VECTORS = REPO_ROOT / "spec" / "test-vectors"

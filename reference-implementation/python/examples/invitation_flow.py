@@ -26,7 +26,8 @@ process is already listening on that port, stop it before running the demo.
 """
 
 from __future__ import annotations
-import sys, io
+import sys
+import io
 if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
@@ -113,12 +114,14 @@ async def main() -> None:
     from a2cn.invitation import InvitationStore
     from a2cn.messages import InvitationStatus, signed_act_hash
     from a2cn.session import _now as session_now
+    from demo_authority import DemoAuthority
 
     # -----------------------------------------------------------------------
     # 1. Generate keypairs for both parties
     # -----------------------------------------------------------------------
     buyer_priv, buyer_pub = generate_keypair()
     supplier_priv, supplier_pub = generate_keypair()
+    demo_authority = DemoAuthority(server_module, (buyer_priv, buyer_pub), (supplier_priv, supplier_pub))
     server_module.SERVER_DID = "did:web:localhost"
 
     supplier_agent_info = {
@@ -131,7 +134,10 @@ async def main() -> None:
 
     supplier_mandate = {
         "mandate_type": "declared",
+        "mandate_id": "demo-supplier-grant",
+        "authority_status_endpoint": "https://authority.example/demo/supplier",
         "agent_id": "supply-agent-ts-001",
+        "agent_did": SUPPLIER_DID,
         "principal_organization": "TechSupply Inc",
         "principal_did": f"{SUPPLIER_DID}:principal",
         "authorized_deal_types": ["goods_procurement"],
@@ -257,12 +263,13 @@ async def main() -> None:
     # -----------------------------------------------------------------------
     sig_valid = verify_invitation_signature(inv_dict, buyer_pub)
     assert sig_valid, "Invitation signature verification FAILED"
-    print(f"✓ Invitation signature verified (ES256 + JCS)")
+    print("✓ Invitation signature verified (ES256 + JCS)")
 
     # -----------------------------------------------------------------------
     # 5. Supplier receives invitation via POST /invitations
     # -----------------------------------------------------------------------
     async with (
+        demo_authority.bind(),
         httpx.AsyncClient(
             auth=_DemoAuth(BUYER_DID, buyer_priv, f"{BUYER_DID}#key-1")
         ) as http,
@@ -291,7 +298,7 @@ async def main() -> None:
         accept_payload = {
             "acceptor_did": SUPPLIER_DID,
             "acceptor_a2cn_endpoint": SUPPLIER_ENDPOINT,
-            "acceptor_discovery_url": f"https://techsupply.example/.well-known/a2cn-agent",
+            "acceptor_discovery_url": "https://techsupply.example/.well-known/a2cn-agent",
             "acceptor_verification_method": f"{SUPPLIER_DID}#key-1",
             "acceptor_public_key_jwk": public_key_to_jwk(supplier_pub),
         }
@@ -328,7 +335,10 @@ async def main() -> None:
         }
         buyer_mandate = {
             "mandate_type": "declared",
+            "mandate_id": "demo-buyer-grant",
+            "authority_status_endpoint": "https://authority.example/demo/buyer",
             "agent_id": "procurement-agent-ab-001",
+            "agent_did": BUYER_DID,
             "principal_organization": "AcmeBuyer Corp",
             "principal_did": f"{BUYER_DID}:principal",
             "authorized_deal_types": ["goods_procurement"],
@@ -343,6 +353,7 @@ async def main() -> None:
             private_key=buyer_priv,
             mandate=buyer_mandate,
             http_client=http,
+            authority_status_provider=demo_authority.buyer_status,
         )
 
         session_params = {
@@ -453,7 +464,7 @@ async def main() -> None:
             "payment_terms": {"net_days": 60},
         }
         co_r2 = supplier_counter(session_id, 2, 2, terms_r2, r1_offer["message_id"])
-        manager.process_message(session_obj, co_r2)
+        manager.process_message(session_obj, co_r2, authority_statuses=await demo_authority.statuses(session_obj, co_r2))
         client.process_incoming(session_id, co_r2)
         _log(
             "REQUEST  POST /sessions/{id}/messages  →  Counteroffer round 2  (Supplier → Buyer)  $20,000",
@@ -522,7 +533,7 @@ async def main() -> None:
             supplier_priv,
             kid=f"{SUPPLIER_DID}#key-1",
         )
-        manager.process_message(session_obj, supplier_acceptance)
+        manager.process_message(session_obj, supplier_acceptance, authority_statuses=await demo_authority.statuses(session_obj, supplier_acceptance))
         client.process_incoming(session_id, supplier_acceptance)
         _log(
             "REQUEST  POST /sessions/{id}/messages  →  Acceptance round 4  (Supplier → Buyer)  $19,000",
@@ -549,7 +560,7 @@ async def main() -> None:
         )
 
         print(f"✓ Session COMPLETED — record_hash: {server_record['record_hash'][:32]}...")
-        print(f"✓ Buyer record_hash == Supplier record_hash")
+        print("✓ Buyer record_hash == Supplier record_hash")
 
         # -----------------------------------------------------------------------
         # 12. Show what a terminal WebhookPayload looks like

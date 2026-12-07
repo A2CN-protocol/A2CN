@@ -128,7 +128,10 @@ def responder_config(responder_keypair):
         },
         "mandate": {
             "mandate_type": "declared",
+            "mandate_id": "test-responder-grant",
+            "authority_status_endpoint": "https://authority.example/responder",
             "agent_id": "sales-agent-acme-007",
+            "agent_did": RESPONDER_DID,
             "principal_organization": "Acme Corp",
             "principal_did": RESPONDER_DID,
             "authorized_deal_types": ["saas_renewal"],
@@ -145,7 +148,7 @@ def responder_config(responder_keypair):
 
 
 @pytest_asyncio.fixture
-async def test_client(responder_config, initiator_keypair, initiator_did_doc):
+async def test_client(responder_config, initiator_keypair, initiator_did_doc, monkeypatch):
     """
     Fresh FastAPI test client with JWT auth auto-injected on every request.
 
@@ -159,6 +162,18 @@ async def test_client(responder_config, initiator_keypair, initiator_did_doc):
     server_module.configure_responder(responder_config)
     server_module.SERVER_DID = SERVER_DID
     server_module.register_did_document(INITIATOR_DID, initiator_did_doc)
+
+    # Tests using this fixture exercise protocol routes with a synthetic
+    # principal. Dedicated authority tests exercise the actual HTTP fetch.
+    from tests.synthetic_authority import _enrich, _receipt
+
+    async def synthetic_status(session, role, *, commitment=None):
+        party = session.initiator_info if role == "initiator" else session.responder_info
+        mandate = session.initiator_mandate if role == "initiator" else session.responder_mandate
+        _enrich(mandate, party, session.session_params, role)
+        return _receipt(mandate, server_module.manager.current_time(), commitment=commitment)
+
+    monkeypatch.setattr(server_module, "_fetch_authority_status", synthetic_status)
 
     auth = _BearerAuth(INITIATOR_DID, SERVER_DID, priv, kid=f"{INITIATOR_DID}#key-1")
     transport = ASGITransport(app=server_module.app)
@@ -228,7 +243,10 @@ def make_session_init(message_id: str | None = None) -> dict:
         },
         "initiator_mandate": {
             "mandate_type": "declared",
+            "mandate_id": "test-initiator-grant",
+            "authority_status_endpoint": "https://authority.example/initiator",
             "agent_id": "test-agent",
+            "agent_did": INITIATOR_DID,
             "principal_organization": "TechCorp Inc",
             "principal_did": INITIATOR_DID,
             "authorized_deal_types": ["saas_renewal"],

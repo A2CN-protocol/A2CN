@@ -29,6 +29,8 @@ import {
   signedActHash,
   type Dict,
 } from "./messages.js";
+import { AuthorityStatusError, verifyMandateStatusReceipt } from "./authority.js";
+import type { SigningPublicKey } from "./crypto.js";
 
 // Re-exported: see the note beside their old home further down this file.
 export { A2CNError, now };
@@ -125,6 +127,8 @@ export class Session {
   _final_offer: Dict | null = null;
   _final_acceptance: Dict | null = null;
   _pending_acceptance: Dict | null = null;
+  _authority_revisions: Record<string, number> = {};
+  _authority_snapshots: Record<string, string> = {};
 
   // The SessionInit message (for audit log / transaction record)
   _session_init: Dict | null = null;
@@ -460,6 +464,23 @@ export class SessionManager {
   // Pre-session idempotency: message_id → response dict
   _init_responses: Record<string, Dict> = {};
   _did_documents: Record<string, Dict> = {};
+  private readonly clock: () => Date;
+
+  constructor(options: { clock?: () => Date } = {}) {
+    this.clock = options.clock ?? (() => new Date(Date.now()));
+  }
+
+  currentTime(): Date {
+    const value = this.clock();
+    if (!(value instanceof Date) || Number.isNaN(value.getTime())) {
+      throw new Error("SessionManager clock must return a valid Date");
+    }
+    return new Date(value.getTime());
+  }
+
+  currentTimeIso(): string {
+    return this.currentTime().toISOString().replace(/\.000Z$/, "Z");
+  }
 
   /**
    * Register a resolved DID document for protocol-act signature checks.
@@ -518,6 +539,7 @@ export class SessionManager {
     const accepted =
       sessionAck.session_params_accepted === undefined ? proposed : sessionAck.session_params_accepted;
     checkFixedMoneyParams(proposed, accepted);
+    const clone = (value: unknown): Dict => JSON.parse(JSON.stringify(value ?? {})) as Dict;
     const session = new Session({
       session_id: sessionId,
       state: SessionState.ACTIVE,
@@ -527,14 +549,14 @@ export class SessionManager {
       impasse_threshold: (accepted.impasse_threshold as number) ?? 3,
       session_created_at: now,
       state_updated_at: now,
-      session_params: accepted,
-      initiator_info: (sessionInit.initiator as Dict) ?? {},
-      responder_info: (sessionAck.responder as Dict) ?? {},
-      initiator_mandate: (sessionInit.initiator_mandate as Dict) ?? {},
-      responder_mandate: (sessionAck.responder_mandate as Dict) ?? {},
+      session_params: clone(accepted),
+      initiator_info: clone(sessionInit.initiator),
+      responder_info: clone(sessionAck.responder),
+      initiator_mandate: clone(sessionInit.initiator_mandate),
+      responder_mandate: clone(sessionAck.responder_mandate),
     });
-    session._session_init = sessionInit;
-    session._session_ack = sessionAck;
+    session._session_init = clone(sessionInit);
+    session._session_ack = clone(sessionAck);
     session.protocol_version = protocolVersion;
     setOwn(this._sessions, sessionId, session);
     return session;
@@ -664,8 +686,15 @@ export class SessionManager {
    *
    * Returns the response dict to send back.
    * Throws A2CNError on protocol violations.
+   * The caller must obtain authorityStatuses using a trusted fetcher that
+   * resolves the principal's current DID document and binds the challenge;
+   * this state machine verifies signatures with the supplied keys.
    */
-  processMessage(session: Session, message: Dict): Dict {
+  processMessage(
+    session: Session,
+    message: Dict,
+    authorityStatuses: Record<string, { receipt: Dict; publicKey: SigningPublicKey }> = {},
+  ): Dict {
     const messageId = (message.message_id as string) ?? "";
     const messageType = (message.message_type as string) ?? "";
 
@@ -681,12 +710,12 @@ export class SessionManager {
     if (session.session_created_at) {
       const createdMs = parseIsoMs(session.session_created_at);
       if (!Number.isNaN(createdMs)) {
-        const elapsed = (Date.now() - createdMs) / 1000;
+        const elapsed = (this.currentTime().getTime() - createdMs) / 1000;
         if (elapsed > session.session_timeout_seconds) {
           session.state = SessionState.TIMED_OUT;
           session.current_turn = "none";
           session.terminal_reason = "session_timeout";
-          session.state_updated_at = now();
+          session.state_updated_at = this.currentTimeIso();
           throw new A2CNError("SESSION_WRONG_STATE", "Session has timed out", 409, {
             sessionId: session.session_id,
             messageId,
@@ -715,9 +744,9 @@ export class SessionManager {
         messageId,
       });
     } else if (messageType === "offer" || messageType === "counteroffer") {
-      response = this.handleOffer(session, message);
+      response = this.handleOffer(session, message, authorityStatuses);
     } else if (messageType === "acceptance") {
-      response = this.handleAcceptance(session, message);
+      response = this.handleAcceptance(session, message, authorityStatuses);
     } else if (messageType === "rejection") {
       response = this.handleRejection(session, message);
     } else {
@@ -777,6 +806,24 @@ export class SessionManager {
       403,
       { sessionId: session.session_id },
     );
+  }
+
+  enforceMandateCurrent(session: Session, role: string, message: Dict): void {
+    const mandate = this.mandateForRole(session, role);
+    const validUntil = mandate.valid_until;
+    const expiryMs = typeof validUntil === "string" ? parseIsoMs(validUntil) : NaN;
+    if (Number.isNaN(expiryMs) || typeof validUntil !== "string" || !/(?:Z|[+-]\d{2}:\d{2})$/i.test(validUntil)) {
+      throw new A2CNError("MANDATE_INVALID", `${role} mandate has no valid date-time valid_until`, 403, {
+        sessionId: session.session_id,
+        messageId: message.message_id as string | undefined,
+      });
+    }
+    if (this.currentTime().getTime() >= expiryMs) {
+      throw new A2CNError("MANDATE_INVALID", `${role} mandate expired at ${validUntil}`, 403, {
+        sessionId: session.session_id,
+        messageId: message.message_id as string | undefined,
+      });
+    }
   }
 
   private verifySenderSignature(
@@ -840,7 +887,11 @@ export class SessionManager {
     }
   }
 
-  private handleOffer(session: Session, message: Dict): Dict {
+  private handleOffer(
+    session: Session,
+    message: Dict,
+    authorityStatuses: Record<string, { receipt: Dict; publicKey: SigningPublicKey }>,
+  ): Dict {
     const messageId = (message.message_id as string) ?? "";
     const messageType = (message.message_type as string) ?? "";
     const senderDid = (message.sender_did as string) ?? "";
@@ -885,12 +936,14 @@ export class SessionManager {
       });
     }
     this.verifySenderSignature(session, message, expectedHash, "protocol_act_signature");
+    this.enforceMandateCurrent(session, senderRole, message);
+    const currentMandate = this.currentMandateForRole(session, senderRole, message, authorityStatuses);
     // After the signature, before the mandate check and any state change (Section 7.2)
     checkOfferMoneyParams(session.session_params, terms, {
       sessionId: session.session_id,
       messageId: message.message_id as string | undefined,
     });
-    this.enforceMaxCommitment(session, senderRole, terms, message);
+    this.enforceMaxCommitment(session, senderRole, terms, message, currentMandate);
 
     // Message type check: round 1 must be "offer", round 2+ must be "counteroffer"
     if (roundNumber === 1) {
@@ -938,7 +991,7 @@ export class SessionManager {
     }
 
     // Update session state
-    const nowTs = now();
+    const nowTs = this.currentTimeIso();
     const newTotalValue = ((message.terms as Dict) ?? {}).total_value as number | undefined;
     session.sequence_number = sequenceNumber;
     session.round_number = roundNumber;
@@ -1098,6 +1151,71 @@ export class SessionManager {
     }
   }
 
+  /** Re-check both parties before an ApprovalReceipt releases a paused acceptance. */
+  validateAuthorityForPendingAcceptance(
+    session: Session,
+    authorityStatuses: Record<string, { receipt: Dict; publicKey: SigningPublicKey }>,
+  ): void {
+    const pending = session._pending_acceptance ?? {};
+    this.enforceMandateCurrent(session, "initiator", pending);
+    this.enforceMandateCurrent(session, "responder", pending);
+    const current: Record<string, Dict> = {
+      initiator: this.currentMandateForRole(session, "initiator", pending, authorityStatuses),
+      responder: this.currentMandateForRole(session, "responder", pending, authorityStatuses),
+    };
+    const offerId = pending.accepted_offer_id;
+    const offer = [...session._message_log].reverse().find((item) => item.message_id === offerId);
+    const terms = (offer?.terms as Dict | undefined) ?? {};
+    this.enforceMaxCommitment(session, "initiator", terms, pending, current.initiator);
+    this.enforceMaxCommitment(session, "responder", terms, pending, current.responder);
+  }
+
+  /** Check both signed leases at one receiver time immediately before committing. */
+  private checkCommitmentFence(
+    session: Session, message: Dict,
+    statuses: Record<string, { receipt: Dict; publicKey: SigningPublicKey }>,
+  ): void {
+    const now = this.currentTime();
+    const commitment = { session_id: session.session_id, offer_hash: message.accepted_protocol_act_hash as string };
+    const deadlines: Array<{ role: string; expiry: number; currentExpiry: number; leaseExpiry: number }> = [];
+    for (const role of ["initiator", "responder"]) {
+      const mandate = this.mandateForRole(session, role);
+      const status = statuses[role];
+      if (!status) throw new A2CNError("AUTHORITY_STATUS_UNAVAILABLE", `Current authority status for ${role} could not be established`, 503, { sessionId: session.session_id });
+      try {
+        const current = verifyMandateStatusReceipt(mandate, status.receipt, status.publicKey, now, commitment);
+        if (status.receipt.status !== "active") {
+          throw new AuthorityStatusError("MANDATE_REVOKED", `${role} mandate has been revoked`);
+        }
+        const expiry = typeof mandate.valid_until === "string" ? parseIsoMs(mandate.valid_until) : NaN;
+        if (Number.isNaN(expiry) || now.getTime() >= expiry) {
+          throw new AuthorityStatusError("MANDATE_INVALID", `${role} mandate is no longer valid`);
+        }
+        deadlines.push({
+          role, expiry,
+          currentExpiry: parseIsoMs(current.valid_until as string),
+          leaseExpiry: parseIsoMs((status.receipt.commitment_lease as Dict).expires_at as string),
+        });
+      } catch (exc) {
+        if (exc instanceof AuthorityStatusError) {
+          throw new A2CNError(exc.code, exc.message, exc.httpStatus, { sessionId: session.session_id, messageId: message.message_id as string | undefined });
+        }
+        throw exc;
+      }
+    }
+    // Signature verification itself can take time; check both leases again
+    // at one new receiver time immediately before the transition.
+    const commitTime = this.currentTime().getTime();
+    for (const { role, expiry, currentExpiry, leaseExpiry } of deadlines) {
+      if (commitTime >= expiry || commitTime >= currentExpiry) {
+        throw new A2CNError("MANDATE_INVALID", `${role} mandate is no longer valid`, 403, { sessionId: session.session_id });
+      }
+      if (commitTime >= leaseExpiry) {
+        throw new A2CNError("AUTHORITY_STATUS_STALE", `${role} commitment lease expired during verification`, 503, { sessionId: session.session_id });
+      }
+    }
+  }
+
   /**
    * Run every Section 14.1 release check except the signature, and return the
    * approver the receipt names. The server runs this before it resolves the
@@ -1171,7 +1289,7 @@ export class SessionManager {
         { sessionId: session.session_id },
       );
     }
-    if (Date.now() > expiryMs) {
+    if (this.currentTime().getTime() > expiryMs) {
       throw new A2CNError("APPROVAL_RECEIPT_EXPIRED", "ApprovalReceipt has expired", 422, {
         sessionId: session.session_id,
       });
@@ -1237,9 +1355,18 @@ export class SessionManager {
    * it for this receipt; `null` means it could not be resolved. When the
    * argument is omitted, the document registered with this manager is used.
    */
-  applyApprovalReceipt(session: Session, receipt: Dict, approverDidDocument: unknown = FROM_REGISTRY): Dict {
+  applyApprovalReceipt(
+    session: Session,
+    receipt: Dict,
+    approverDidDocument: unknown = FROM_REGISTRY,
+    authorityStatuses: Record<string, { receipt: Dict; publicKey: SigningPublicKey }> = {},
+  ): Dict {
     const approverDid = this.checkApprovalReceipt(session, receipt);
     this.verifyApprovalReceiptSigner(session, receipt, approverDid, approverDidDocument);
+    if (session._pending_acceptance !== null) {
+      this.validateAuthorityForPendingAcceptance(session, authorityStatuses);
+      this.checkCommitmentFence(session, session._pending_acceptance, authorityStatuses);
+    }
 
     const receiptId = receiptIdOf(receipt);
     session.approval_receipt_id = receiptId;
@@ -1259,7 +1386,7 @@ export class SessionManager {
       session._message_log.push(pending);
       session._pending_acceptance = null;
       this.clearHumanApprovalPause(session);
-      session.state_updated_at = now();
+      session.state_updated_at = this.currentTimeIso();
       return session.toStateDict();
     }
 
@@ -1267,7 +1394,7 @@ export class SessionManager {
     session.current_turn =
       session.approval_pending_sender_role === "initiator" ? "responder" : "initiator";
     this.clearHumanApprovalPause(session);
-    session.state_updated_at = now();
+    session.state_updated_at = this.currentTimeIso();
     return session.toStateDict();
   }
 
@@ -1296,6 +1423,98 @@ export class SessionManager {
     return role === "initiator" ? session.initiator_mandate : session.responder_mandate;
   }
 
+  private currentMandateForRole(
+    session: Session,
+    role: string,
+    message: Dict,
+    authorityStatuses: Record<string, { receipt: Dict; publicKey: SigningPublicKey }>,
+  ): Dict {
+    const mandate = this.mandateForRole(session, role);
+    const mandateId = mandate.mandate_id;
+    const endpoint = mandate.authority_status_endpoint;
+    if (typeof mandateId !== "string" || !mandateId || typeof endpoint !== "string" || !endpoint) {
+      throw new A2CNError("AUTHORITY_STATUS_UNAVAILABLE", `${role} mandate must provide both mandate_id and authority_status_endpoint`, 503, {
+        sessionId: session.session_id,
+        messageId: message.message_id as string | undefined,
+      });
+    }
+    const party = role === "initiator" ? session.initiator_info : session.responder_info;
+    if (typeof mandate.agent_did !== "string" || mandate.agent_did !== party.did) {
+      throw new A2CNError("MANDATE_INVALID", `${role} mandate is not bound to the session party DID`, 403, {
+        sessionId: session.session_id,
+        messageId: message.message_id as string | undefined,
+      });
+    }
+    const status = authorityStatuses[role];
+    if (!status || typeof status !== "object" || !status.receipt || !status.publicKey) {
+      throw new A2CNError("AUTHORITY_STATUS_UNAVAILABLE", `Current authority status for ${role} could not be established`, 503, {
+        sessionId: session.session_id,
+        messageId: message.message_id as string | undefined,
+      });
+    }
+    let current: Dict;
+    try {
+      const commitment = message.message_type === "acceptance"
+        ? { session_id: session.session_id, offer_hash: message.accepted_protocol_act_hash as string }
+        : undefined;
+      current = verifyMandateStatusReceipt(mandate, status.receipt, status.publicKey, this.currentTime(), commitment);
+    } catch (exc) {
+      if (exc instanceof AuthorityStatusError) {
+        throw new A2CNError(exc.code, exc.message, exc.httpStatus, {
+          sessionId: session.session_id,
+          messageId: message.message_id as string | undefined,
+        });
+      }
+      throw exc;
+    }
+    const authorityKey = JSON.stringify([mandate.principal_did, mandateId]);
+    const previousRevision = ownGet(session._authority_revisions, authorityKey) ?? 0;
+    const revision = status.receipt.revision as number;
+    const stateHash = hashObject({ status: status.receipt.status, current_mandate: status.receipt.current_mandate });
+    if (revision < previousRevision) {
+      throw new A2CNError("AUTHORITY_STATUS_STALE", "Authority status revision moved backwards", 503, {
+        sessionId: session.session_id,
+        messageId: message.message_id as string | undefined,
+      });
+    }
+    const previousSnapshot = ownGet(session._authority_snapshots, authorityKey);
+    if (revision === previousRevision && previousSnapshot !== undefined && stateHash !== previousSnapshot) {
+      throw new A2CNError("AUTHORITY_STATUS_STALE", "Authority state changed without increasing its revision", 503, {
+        sessionId: session.session_id,
+        messageId: message.message_id as string | undefined,
+      });
+    }
+    setOwn(session._authority_revisions, authorityKey, revision);
+    setOwn(session._authority_snapshots, authorityKey, stateHash);
+    if (status.receipt.status === "revoked") {
+      throw new A2CNError("MANDATE_REVOKED", `Principal has revoked the ${role} mandate`, 403, {
+        sessionId: session.session_id,
+        messageId: message.message_id as string | undefined,
+      });
+    }
+    const dealType = session.session_params.deal_type;
+    if (!(current.authorized_deal_types as unknown[]).includes(dealType)) {
+      throw new A2CNError("MANDATE_INSUFFICIENT", `Current ${role} mandate no longer authorizes deal type ${JSON.stringify(dealType)}`, 403, {
+        sessionId: session.session_id,
+        messageId: message.message_id as string | undefined,
+      });
+    }
+    const currentUntil = typeof current.valid_until === "string" ? parseIsoMs(current.valid_until) : NaN;
+    if (Number.isNaN(currentUntil)) {
+      throw new A2CNError("MANDATE_INVALID", `Current ${role} mandate has no valid date-time valid_until`, 403, {
+        sessionId: session.session_id,
+        messageId: message.message_id as string | undefined,
+      });
+    }
+    if (this.currentTime().getTime() >= currentUntil) {
+      throw new A2CNError("MANDATE_INVALID", `Current ${role} mandate expired at ${current.valid_until as string}`, 403, {
+        sessionId: session.session_id,
+        messageId: message.message_id as string | undefined,
+      });
+    }
+    return current;
+  }
+
   private requiresHumanApproval(
     session: Session,
     senderRole: string,
@@ -1318,8 +1537,14 @@ export class SessionManager {
   }
 
   /** Enforce a declared mandate's hard commitment cap before state mutation. */
-  private enforceMaxCommitment(session: Session, role: string, terms: Dict, message: Dict): void {
-    const mandate = this.mandateForRole(session, role);
+  private enforceMaxCommitment(
+    session: Session,
+    role: string,
+    terms: Dict,
+    message: Dict,
+    mandateOverride?: Dict,
+  ): void {
+    const mandate = mandateOverride ?? this.mandateForRole(session, role);
     const maxValue = mandate.max_commitment_value;
     if (maxValue === null || maxValue === undefined) {
       return;
@@ -1357,7 +1582,7 @@ export class SessionManager {
 
     if (total > cap) {
       throw new A2CNError(
-        "MANDATE_INVALID",
+        "MANDATE_INSUFFICIENT",
         `Commitment total_value ${total} exceeds ${role} mandate max_commitment_value ${cap}`,
         403,
         { sessionId: session.session_id, messageId: message.message_id as string | undefined },
@@ -1365,7 +1590,11 @@ export class SessionManager {
     }
   }
 
-  private handleAcceptance(session: Session, message: Dict): Dict {
+  private handleAcceptance(
+    session: Session,
+    message: Dict,
+    authorityStatuses: Record<string, { receipt: Dict; publicKey: SigningPublicKey }>,
+  ): Dict {
     const messageId = (message.message_id as string) ?? "";
     const senderDid = (message.sender_did as string) ?? "";
     const sequenceNumber = message.sequence_number as number;
@@ -1408,6 +1637,15 @@ export class SessionManager {
     }
     this.verifySenderSignature(session, message, acceptancePayloadHash, "acceptance_signature");
 
+    // Acceptance binds both parties, so re-check both session-bound mandates
+    // against the receiver's trusted clock at the commitment transition.
+    this.enforceMandateCurrent(session, "initiator", message);
+    this.enforceMandateCurrent(session, "responder", message);
+    const currentMandates: Record<string, Dict> = {
+      initiator: this.currentMandateForRole(session, "initiator", message, authorityStatuses),
+      responder: this.currentMandateForRole(session, "responder", message, authorityStatuses),
+    };
+
     // Offer hash match
     if (acceptedOfferId !== session.latest_offer_id) {
       throw new A2CNError(
@@ -1435,7 +1673,7 @@ export class SessionManager {
       const expiresAtStr = finalOffer.expires_at as string | undefined;
       if (expiresAtStr) {
         const expiresMs = parseIsoMs(expiresAtStr);
-        if (!Number.isNaN(expiresMs) && Date.now() > expiresMs) {
+        if (!Number.isNaN(expiresMs) && this.currentTime().getTime() > expiresMs) {
           throw new A2CNError("OFFER_EXPIRED", `Offer ${JSON.stringify(acceptedOfferId)} has expired`, 422, {
             sessionId: session.session_id,
             messageId,
@@ -1444,7 +1682,7 @@ export class SessionManager {
       }
     }
 
-    const nowTs = now();
+    const nowTs = this.currentTimeIso();
     let finalOfferTotalValue: number | null = null;
     let finalOfferTerms: Dict = {};
     if (finalOffer) {
@@ -1452,7 +1690,9 @@ export class SessionManager {
       finalOfferTotalValue = (finalOfferTerms.total_value as number | undefined) ?? null;
     }
 
-    this.enforceMaxCommitment(session, senderRole, finalOfferTerms, message);
+    this.enforceMaxCommitment(session, senderRole, finalOfferTerms, message, currentMandates[senderRole]);
+    const otherRole = senderRole === "initiator" ? "responder" : "initiator";
+    this.enforceMaxCommitment(session, otherRole, finalOfferTerms, message, currentMandates[otherRole]);
 
     if (this.requiresHumanApproval(session, senderRole, finalOfferTotalValue)) {
       session.sequence_number = sequenceNumber;
@@ -1462,6 +1702,7 @@ export class SessionManager {
       return session.toStateDict();
     }
 
+    this.checkCommitmentFence(session, message, authorityStatuses);
     session.sequence_number = sequenceNumber;
     session.state = SessionState.COMPLETED;
     session.current_turn = "none";
@@ -1554,7 +1795,7 @@ export class SessionManager {
     // Sequence check
     this.checkSequence(session, message);
 
-    const nowTs = now();
+    const nowTs = this.currentTimeIso();
     session.sequence_number = sequenceNumber;
 
     // After rejection: turn goes to the rejecting party
@@ -1592,7 +1833,7 @@ export class SessionManager {
       session.sequence_number = sequenceNumber;
     }
 
-    const nowTs = now();
+    const nowTs = this.currentTimeIso();
     session.state = SessionState.WITHDRAWN;
     session.current_turn = "none";
     session.terminal_reason = "withdrawal";

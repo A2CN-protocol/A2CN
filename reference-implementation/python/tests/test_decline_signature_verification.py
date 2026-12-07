@@ -33,7 +33,7 @@ import pytest
 from a2cn.crypto import generate_keypair, public_key_to_jwk, sign_jws
 from a2cn.evidence import generate_session_evidence_record, verify_session_evidence_record
 from a2cn.messages import PROTOCOL_ACT_VERSION, signed_act_hash
-from a2cn.session import A2CNError, SessionManager, SessionState
+from a2cn.session import A2CNError, SessionState
 from tests.conftest import make_did_document
 from tests.test_session import (
     INITIATOR_DID,
@@ -46,6 +46,7 @@ from tests.test_session import (
     SESSION_INIT,
     _make_offer,
 )
+from tests.synthetic_authority import SyntheticAuthoritySessionManager as SessionManager
 
 # A key no party in the session controls. Signing with it produces a structurally
 # valid JWS over the right payload that no registered verification method verifies.

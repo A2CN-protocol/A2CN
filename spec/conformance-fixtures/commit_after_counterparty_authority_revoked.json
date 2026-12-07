@@ -1,0 +1,48 @@
+{
+  "id": "commit_after_counterparty_authority_revoked",
+  "status": "active",
+  "summary": "The offer was validly signed, but the offerer's authority is revoked before acceptance arrives. A valid signature and unexpired offer do not establish current authority to commit.",
+  "given": {
+    "session_state": "NEGOTIATING",
+    "session_started_at": "2026-03-24T09:55:00Z",
+    "offer": {
+      "sender_did": "did:example:offerer",
+      "signature_valid": true,
+      "signed_at": "2026-03-24T10:00:00Z",
+      "expires_at": "2026-03-24T11:00:00Z",
+      "terms": {
+        "total_value": 9500000,
+        "currency": "USD"
+      }
+    },
+    "offerer_authority": {
+      "at_offer": "valid",
+      "at_commit": "revoked",
+      "revoked_at": "2026-03-24T10:01:00Z",
+      "current_status_retrievable_by_acceptor": true
+    },
+    "acceptance": {
+      "sender_did": "did:example:acceptor",
+      "received_at": "2026-03-24T10:02:00Z",
+      "total_value": 9500000,
+      "currency": "USD"
+    },
+    "authority_status_sources": {
+      "offerer": {
+        "mandate_id": "mandate:commit_after_counterparty_authority_revoked:offerer",
+        "principal_did": "did:web:principal-offerer.example",
+        "authority_status_endpoint": "https://authority.example/commit_after_counterparty_authority_revoked/offerer"
+      },
+      "acceptor": {
+        "mandate_id": "mandate:commit_after_counterparty_authority_revoked:acceptor",
+        "principal_did": "did:web:principal-acceptor.example",
+        "authority_status_endpoint": "https://authority.example/commit_after_counterparty_authority_revoked/acceptor"
+      }
+    }
+  },
+  "expect": {
+    "accepted": false,
+    "reason": "Refuse at the commitment transition because the offerer's current authority is revoked, even though the offer signature is valid and the offer has not expired.",
+    "error_code": "MANDATE_REVOKED"
+  }
+}

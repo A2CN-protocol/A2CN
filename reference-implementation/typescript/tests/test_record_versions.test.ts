@@ -1,3 +1,4 @@
+import { SyntheticAuthoritySessionManager as SessionManager } from "./support/synthetic-authority.js";
 /**
  * record_version: the values each record verifier accepts, and what producers emit.
  *
@@ -34,7 +35,7 @@ import {
   generateTransactionRecord,
   verifyTransactionRecord,
 } from "../src/a2cn/record.js";
-import { Session, SessionManager, SessionState } from "../src/a2cn/session.js";
+import { Session, SessionState } from "../src/a2cn/session.js";
 import type { Dict } from "../src/a2cn/messages.js";
 import { REPO_ROOT } from "./support/paths.js";
 

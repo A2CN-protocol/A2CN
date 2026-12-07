@@ -1,0 +1,46 @@
+{
+  "id": "commit_with_stale_authority_state",
+  "status": "active",
+  "summary": "The latest authority state available to the accepting party is older than the freshness bound for this commitment check.",
+  "given": {
+    "session_state": "NEGOTIATING",
+    "session_started_at": "2026-03-24T09:55:00Z",
+    "offer": {
+      "sender_did": "did:example:offerer",
+      "signed_at": "2026-03-24T10:00:00Z",
+      "terms": {
+        "total_value": 9500000,
+        "currency": "USD"
+      }
+    },
+    "authority_state": {
+      "party": "offerer",
+      "status": "valid",
+      "observed_at": "2026-03-24T10:00:00Z",
+      "max_age_seconds_for_this_fixture": 60
+    },
+    "acceptance": {
+      "sender_did": "did:example:acceptor",
+      "received_at": "2026-03-24T10:02:00Z",
+      "total_value": 9500000,
+      "currency": "USD"
+    },
+    "authority_status_sources": {
+      "offerer": {
+        "mandate_id": "mandate:commit_with_stale_authority_state:offerer",
+        "principal_did": "did:web:principal-offerer.example",
+        "authority_status_endpoint": "https://authority.example/commit_with_stale_authority_state/offerer"
+      },
+      "acceptor": {
+        "mandate_id": "mandate:commit_with_stale_authority_state:acceptor",
+        "principal_did": "did:web:principal-acceptor.example",
+        "authority_status_endpoint": "https://authority.example/commit_with_stale_authority_state/acceptor"
+      }
+    }
+  },
+  "expect": {
+    "accepted": false,
+    "reason": "Do not rely on authority evidence older than the fixture's 60-second freshness bound; refuse until current authority can be established.",
+    "error_code": "AUTHORITY_STATUS_STALE"
+  }
+}

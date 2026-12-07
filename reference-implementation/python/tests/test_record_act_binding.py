@@ -37,8 +37,9 @@ from a2cn.record import (
     verify_transaction_record,
     verify_transaction_record_reason,
 )
-from a2cn.session import SessionManager, SessionState
+from a2cn.session import SessionState
 from tests.conftest import INITIATOR_DID, RESPONDER_DID, make_did_document
+from tests.synthetic_authority import SyntheticAuthoritySessionManager as SessionManager
 
 REPO_ROOT = Path(__file__).parents[3]
 VECTOR = json.loads(

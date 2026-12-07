@@ -22,8 +22,9 @@ from a2cn.did import did_web_document_url
 from a2cn.evidence import generate_session_evidence_record
 from a2cn.messages import PROTOCOL_ACT_VERSION, signed_act_hash
 from a2cn.record import generate_transaction_record
-from a2cn.session import SessionManager, SessionState
+from a2cn.session import SessionState
 from a2cn.verify import EXIT_REFUSED, EXIT_UNFINISHED, EXIT_VERIFIED, run
+from tests.synthetic_authority import SyntheticAuthoritySessionManager as SessionManager
 
 VECTOR = json.loads(
     (

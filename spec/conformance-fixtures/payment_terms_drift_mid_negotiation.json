@@ -21,6 +21,11 @@
       }
     }
   },
+  "current_behavior": {
+    "accepted": true,
+    "session_state": "NEGOTIATING",
+    "reason": "Neither the declared mandate schema nor the reference implementation defines or enforces a max_net_days bound."
+  },
   "expect": {
     "accepted": false,
     "error_code": "MANDATE_INVALID",

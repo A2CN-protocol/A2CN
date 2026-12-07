@@ -6,8 +6,8 @@ import uuid
 from a2cn.crypto import generate_keypair, hash_object, public_key_to_jwk, sign_jws
 from a2cn.messages import PROTOCOL_ACT_VERSION, signed_act_hash
 from a2cn.record import generate_transaction_record, verify_transaction_record
-from a2cn.session import SessionManager
 from tests.conftest import INITIATOR_DID, RESPONDER_DID, make_did_document
+from tests.synthetic_authority import SyntheticAuthoritySessionManager as SessionManager
 
 
 INITIATOR_PRIVATE_KEY, INITIATOR_PUBLIC_KEY = generate_keypair()

@@ -1,3 +1,4 @@
+import { SyntheticAuthoritySessionManager as SessionManager } from "../support/synthetic-authority.js";
 /**
  * A2CN Conformance Tests (Week 3 target, implemented now for completeness)
  *
@@ -17,7 +18,7 @@ import {
 } from "../../src/a2cn/crypto.js";
 import { generateTransactionRecord } from "../../src/a2cn/record.js";
 import { A2CN_NAMESPACE } from "../../src/a2cn/record.js";
-import { SessionManager, SessionState } from "../../src/a2cn/session.js";
+import { SessionState } from "../../src/a2cn/session.js";
 import { PROTOCOL_ACT_VERSION, signedActHash, type Dict } from "../../src/a2cn/messages.js";
 import { v5 as uuidv5 } from "uuid";
 import {

@@ -1,3 +1,4 @@
+import { SyntheticAuthoritySessionManager as SessionManager } from "./support/synthetic-authority.js";
 /**
  * One protocol, one rule: an act's counters are judged by value on every path.
  *
@@ -35,7 +36,7 @@ import {
   signedActHash,
   type Dict,
 } from "../src/a2cn/messages.js";
-import { Session, SessionManager, SessionState } from "../src/a2cn/session.js";
+import { Session, SessionState } from "../src/a2cn/session.js";
 import { INITIATOR_DID, RESPONDER_DID, makeDidDocument } from "./conftest.js";
 import { REPO_ROOT } from "./support/paths.js";
 
