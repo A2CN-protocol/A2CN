@@ -35,7 +35,8 @@ from a2cn.record import (
     verify_transaction_record,
     verify_transaction_record_reason,
 )
-from a2cn.session import SessionManager, SessionState
+from a2cn.session import SessionState
+from tests.synthetic_authority import SyntheticAuthoritySessionManager as SessionManager
 
 VECTORS = Path(__file__).parents[3] / "spec" / "test-vectors"
 VECTOR = json.loads((VECTORS / "transaction-record-parties.json").read_text())

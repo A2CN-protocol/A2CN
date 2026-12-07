@@ -517,6 +517,7 @@ The normative JSON Schema is published at `spec/schemas/discovery.schema.json`.
   "endpoint": "string",
   "deal_types": ["string"],
   "mandate_methods": ["string"],
+  "authority_profile": "principal-status-lease-v1",
   "verification_method": "string",
   "max_rounds_by_deal_type": {
     "<deal_type>": "integer"
@@ -575,6 +576,13 @@ Organizations MAY define custom deal types using reverse domain notation:
 Mandate tiers accepted. Valid values:
 - `"declared"` — Tier 1 self-declared mandate (see Section 5)
 - `"did_vc"` — Tier 2 DID Verifiable Credential mandate (see Section 5)
+
+**`authority_profile`** (string, CONDITIONAL)
+An endpoint implementing Section 5.3.1 advertises
+`"principal-status-lease-v1"`. This profile adds mandatory grant identity,
+status, and commitment-lease fields to live sessions and is not compatible
+with peers that implement only the earlier 0.3 declared-mandate behavior.
+Advertising the same wire version alone does not prove profile support.
 
 **`verification_method`** (string, REQUIRED)  
 A reference to the verification method in the organization's DID document to
@@ -688,8 +696,11 @@ Schema: `spec/schemas/declared-mandate.schema.json`
 {
   "mandate_type": "declared",
   "agent_id": "string",
+  "agent_did": "did:web:agent.example",
   "principal_organization": "string",
   "principal_did": "string",
+  "mandate_id": "string",
+  "authority_status_endpoint": "https://principal.example/mandates/grant-42/status",
   "authorized_deal_types": ["string"],
   "max_commitment_value": "integer",
   "max_commitment_currency": "string",
@@ -713,6 +724,123 @@ commit to, in smallest currency unit of `max_commitment_currency`.
 
 **`valid_until`** — MUST be in the future at session initiation time. SHOULD cover
 at least the expected session duration.
+
+### 5.3.1 Current authority status and commitment leases
+
+A declared mandate used in a live session MUST provide `mandate_id`,
+`agent_did`, and an independently retrievable `authority_status_endpoint`.
+If current authority cannot be established, an Offer, Counteroffer, or
+Acceptance MUST be refused. Historical declarations without these fields may
+be read as historical evidence but cannot authorize a new commitment.
+`mandate_id` is a stable, principal-assigned identifier for this grant; it MUST
+NOT be reused for another agent or grant by that principal. Its identity is the
+pair `(principal_did, mandate_id)`. The endpoint MUST be an HTTPS URL
+controlled by the principal. Receivers MUST apply the same public-address,
+redirect, timeout, and response-size protections used for DID resolution.
+
+The `agent_did` MUST equal the DID of the session party whose act the mandate
+authorizes. The principal-signed status receipt MUST bind that DID as well as
+the grant identifier and agent ID. A matching unverified `agent_id` alone is
+not proof that the act signer holds the grant.
+
+Before accepting an
+Offer or Counteroffer, a receiver MUST fetch the sender's current
+`MandateStatusReceipt`. Before an Acceptance can complete, the receiver MUST
+fetch one for both parties. It MUST do so again before releasing an
+ApprovalReceipt for a paused Acceptance. A sender MUST also check its own
+current status locally before signing an Offer, Counteroffer, or Acceptance;
+the receiver-side check remains authoritative for the transition.
+
+The verifier sends `GET` with `mandate_id` and an unpredictable, single-use
+`challenge` query parameter. The principal's endpoint returns one JSON
+`MandateStatusReceipt` with that exact `challenge`; this prevents a valid
+receipt from a previous check being replayed as the current response.
+
+```json
+{
+  "artifact_type": "MandateStatusReceipt",
+  "mandate_id": "grant-2026-0042",
+  "principal_did": "did:web:principal.example",
+  "agent_id": "procurement-agent-7",
+  "agent_did": "did:web:agent.example",
+  "revision": 4,
+  "status": "active",
+  "challenge": "<echo of this request's random challenge>",
+  "current_mandate": {
+    "mandate_id": "grant-2026-0042",
+    "principal_did": "did:web:principal.example",
+    "agent_id": "procurement-agent-7",
+    "agent_did": "did:web:agent.example",
+    "authorized_deal_types": ["saas_renewal"],
+    "max_commitment_value": 8000000,
+    "max_commitment_currency": "USD",
+    "valid_until": "2027-01-01T00:00:00Z"
+  },
+  "issued_at": "2026-12-07T09:59:30Z",
+  "expires_at": "2026-12-07T10:00:00Z",
+  "commitment_lease": {
+    "lease_id": "lease-42",
+    "session_id": "session-42",
+    "offer_hash": "<accepted protocol act hash>",
+    "expires_at": "2026-12-07T10:00:00Z"
+  },
+  "verification_method": "did:web:principal.example#mandate-status-2026",
+  "signature": "<attached JWS Compact Serialization>"
+}
+```
+
+The receipt's compact JWS payload MUST be the base64url encoding of the
+base64url SHA-256 hash of the RFC 8785 form of the receipt with only the
+top-level `signature` member removed. The named verification method MUST be
+controlled by `principal_did` and listed under that DID document's
+`assertionMethod`. The principal DID document and key are resolved for each
+status check. This resolution is separate from the session-duration binding of
+party act-signing keys in Section 5.5; refreshing the principal's status key
+MUST NOT change either party's pinned act key.
+
+`revision` is a positive, monotonically increasing integer for a mandate.
+`status` is `active` or `revoked`. The signed `current_mandate` snapshot MUST
+identify the same `mandate_id`, `principal_did`, `agent_id`, and `agent_did` as the mandate
+in the session. It MAY narrow its `authorized_deal_types`, lower
+`max_commitment_value`, or shorten `valid_until`. It MUST NOT expand or change
+the session's original scope; an expansion requires a new session. Receivers
+MUST apply the snapshot's current limits to the proposed terms.
+
+At receipt, `issued_at` MUST be no later than the receiver's current UTC time,
+`expires_at` MUST be later than that time, and both the receipt age and its
+declared lifetime MUST be at most 60 seconds. No grace period applies to this
+freshness bound. A revision lower than the highest revision already observed in
+the session is stale. A revoked receipt yields `MANDATE_REVOKED`; a fresh active receipt whose
+scope does not cover the action yields `MANDATE_INSUFFICIENT`; stale evidence
+yields `AUTHORITY_STATUS_STALE`; and an unreachable endpoint or unresolved
+principal DID yields `AUTHORITY_STATUS_UNAVAILABLE`. All these failures are
+fail-closed. A fresh approval never restores revoked or narrowed authority.
+
+For an Acceptance or release of a paused Acceptance, the request also carries
+`session_id` and `offer_hash`. Each active receipt MUST contain a signed
+`commitment_lease` for that exact session and offer, with a nonempty `lease_id`
+and an expiry no later than the receipt's expiry. The receiver MUST verify both
+parties' leases at a single receiver time immediately before completing the
+transition. An ordinary fresh status receipt is not a commitment lease.
+The receiver MUST re-check both lease and mandate deadlines after signature
+verification using one current receiver time, immediately before the transition.
+
+Issuing a lease is a principal's promise that the identified grant and scope
+remain effective for that commitment through the lease's expiry, subject to
+the mandate's own earlier `valid_until`. The authority service MUST serialize
+lease issuance with grant changes using durable state: a revocation or
+narrowing that would invalidate an outstanding lease cannot become effective
+until that lease expires. If the service cannot establish that promise, it
+MUST refuse to issue the lease. A receiver cannot independently prove that an
+external principal implemented this durable serialization; deployments must
+ensure that their authority service satisfies this contract.
+This contract also requires bounded clock error. The issuer and receiver MUST
+use trusted, synchronized clocks; the authority service MUST defer a change
+past the stated expiry by at least the maximum possible difference between its
+clock and a receiver's clock. An installation that cannot establish that bound
+cannot rely on lease expiry to serialize revocation. Durable implementations
+must also make the final deadline check and commitment transition one atomic
+operation in their session store.
 
 ### 5.4 DID VC Mandate Object
 
@@ -801,6 +929,15 @@ where one party re-resolves to a new key while the other continues using the
 original. New sessions always use freshly resolved DID documents.
 
 If verification fails, the receiver MUST reject the session with `MANDATE_INVALID`.
+
+For every declared mandate, the receiver MUST re-check `valid_until` against
+its own current UTC clock on every received Offer, Counteroffer, and Acceptance.
+The receiver uses its receipt-time clock; no expiry grace period applies. At the
+commitment transition it MUST re-check both parties, even if the accepted offer
+was signed while both mandates were valid. ApprovalReceipt validation does not
+replace or override this check. A sender MUST NOT send an act after its own
+mandate has expired or its principal has revoked or narrowed the sender's
+authority.
 
 > **OPEN QUESTION OQ-003:** DID resolution introduces network dependency. Should
 > A2CN specify a fallback when the DID resolver is temporarily unavailable?
@@ -1543,6 +1680,10 @@ the JWS payload bytes. The payload segment MUST be
 > that predates it. The offer's signed bytes are unchanged.
 
 Receivers MUST reject acceptances of expired offers (`expires_at` in the past).
+For each party whose mandate carries the Section 5.3.1 extension, the accepting
+receiver MUST obtain and verify a fresh status receipt before completing the
+session. A valid historical act signature proves who signed the offer; it does
+not prove that the principal still authorizes the agent at commit time.
 
 ### 7.5 Rejection Message
 
@@ -4238,6 +4379,10 @@ SessionReject messages also use this format via the `error_code` and
 | `INVALID_LINE_ITEM` | 400 | Yes | A `terms.line_items` entry does not state its money under the pinned keys (Section 7.2): it carries the bare `unit_price` or `total`, omits `unit_price_minor` or `total_minor`, states either of them — or `quantity` — as a value that is not an integer within ±`9007199254740991`, or states a negative `quantity`. A fractional part a binary64 double has already discarded is not detectable and is not covered (Section 7.2). Also a `terms.line_items` that is not an array, a vendor amount a platform adapter cannot read as a decimal figure, and an offer whose session currency has a minor-unit exponent the receiver cannot establish is 2 (Section 7.2) — which is refused whether or not the offer carries line items. `message` names the line and the key |
 | `MANDATE_INVALID` | 403 | Yes | Mandate expired, missing, or VC proof failed |
 | `MANDATE_INSUFFICIENT` | 403 | Yes | Mandate scope doesn't cover proposed terms |
+| `MANDATE_REVOKED` | 403 | Yes | Principal-signed current status says this mandate was revoked |
+| `AUTHORITY_STATUS_INVALID` | 403 | Yes | Current mandate status receipt is malformed, misbound, or has an invalid signature |
+| `AUTHORITY_STATUS_STALE` | 503 | No | Current authority receipt is expired, older than 60 seconds, or has a lower revision than already observed |
+| `AUTHORITY_STATUS_UNAVAILABLE` | 503 | No | Current authority status endpoint or principal DID document cannot be reached |
 | `INVALID_SIGNATURE` | 400 | Yes | Protocol act signature verification failed |
 | `WRONG_MESSAGE_TYPE` | 422 | Yes | e.g., "offer" received in round 2+ |
 | `NOT_YOUR_TURN` | 409 | Yes | Message sent out of turn |
@@ -4770,6 +4915,12 @@ A receipt that fails any of these is refused and the session stays in
 `AWAITING_HUMAN_APPROVAL`. Every check fails closed: in particular, a key that
 cannot be resolved is a refusal, never a pass.
 
+Before releasing a paused Acceptance, the receiver MUST also perform the
+Section 5.3.1 current-status checks for both parties. If either authority is
+revoked, stale, unavailable, expired, or no longer covers the proposed terms,
+the approval receipt MUST NOT release the pause. The session remains in
+`AWAITING_HUMAN_APPROVAL`; approval is not an authority grant.
+
 **Fields A2CN reads.** Other members of the receipt are covered by its signature
 but not read.
 
@@ -5006,7 +5157,7 @@ with their resolution version rather than being renumbered.
 | OQ-017 | Post-commitment lifecycle messages | **Resolved — v0.2.0** | Resolved: delivery_notice, delivery_acknowledged, dispute_notice, and dispute_resolved are normative at Level 3 conformance as of v0.2.0; see Section 10.6. Rationale: a non-normative dispute path prevents reputation infrastructure (e.g. Verascore) from distinguishing 'commitment honored' from 'commitment abandoned', breaking reputation accuracy in the procurement vertical. |
 | OQ-018 | ApprovalReceipt expiry handling | Open | Proposed: if an ApprovalReceipt expires before the paused act is sent or accepted, the session remains in or re-enters `AWAITING_HUMAN_APPROVAL`; it does not terminate solely because of receipt expiry. |
 | OQ-019 | Human approval threshold shape | Open | Proposed v0.3: `requires_human_approval_above` remains a global scalar on the mandate. Per-counterparty tiers are a v0.4 extension point. |
-| OQ-020 | Mandate revocation signal | Open | Decide whether revocation is represented by a dedicated `MANDATE_REVOKED` message type or by absence of a fresh approval/mandate receipt. |
+| OQ-020 | Mandate revocation signal | **RESOLVED — v0.3 extension** | Live mandates use independently retrievable, principal-signed `MandateStatusReceipt` values bound to the party DID. Both principals issue a commitment lease for the exact session and offer before commitment, with serialized revocation semantics (Section 5.3.1). Missing, stale, or unverifiable status or leases fail closed. |
 | OQ-021 | UBL 2.1 invoice export | Open | Should the A2CN transaction record include a normative UBL 2.1 export method for ERP integration (SAP, Oracle Financials, Microsoft Dynamics 365)? Proposed: yes, as a non-normative reference implementation in v0.3, with normative status pending implementation validation. Rationale: enterprise procurement teams require ERP-compatible document output from completed negotiations. |
 
 Submit feedback via GitHub issues tagged `open-question`.

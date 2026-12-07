@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Callable, Mapping
 
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat

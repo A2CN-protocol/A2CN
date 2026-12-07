@@ -22,6 +22,7 @@
 import { randomUUID } from "node:crypto";
 
 import { A2CNClient } from "../src/a2cn/client.js";
+import { demoStatus } from "./demo_authority.js";
 import { createJwt, generateKeypair, hashObject, publicKeyToJwk, signJws } from "../src/a2cn/crypto.js";
 import type { Dict } from "../src/a2cn/messages.js";
 import { generateTransactionRecord } from "../src/a2cn/record.js";
@@ -87,7 +88,10 @@ async function main(dealType = "saas_renewal", impasseThreshold = 3): Promise<vo
 
   const acmeMandate = {
     mandate_type: "declared",
+    mandate_id: "demo-acme-grant",
+    authority_status_endpoint: "https://authority.example/demo/acme",
     agent_id: "sales-agent-acme-007",
+    agent_did: ACME_DID,
     principal_organization: "Acme Corp",
     principal_did: `${ACME_DID}:principal`,
     authorized_deal_types: ["saas_renewal"],
@@ -158,7 +162,10 @@ async function main(dealType = "saas_renewal", impasseThreshold = 3): Promise<vo
 
   const techcorpMandate = {
     mandate_type: "declared",
+    mandate_id: "demo-techcorp-grant",
+    authority_status_endpoint: "https://authority.example/demo/techcorp",
     agent_id: "procurement-agent-tc-001",
+    agent_did: TECHCORP_DID,
     principal_organization: "TechCorp Inc",
     principal_did: `${TECHCORP_DID}:principal`,
     authorized_deal_types: ["saas_renewal"],
@@ -168,10 +175,26 @@ async function main(dealType = "saas_renewal", impasseThreshold = 3): Promise<vo
     valid_until: "2026-12-31T00:00:00Z",
   };
 
+  serverCtx.publicFetchFn = (async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    const buyer = url.searchParams.has("mandate_id") ? url.searchParams.get("mandate_id") === techcorpMandate.mandate_id : url.hostname === "techcorp.example";
+    const grant = buyer ? techcorpMandate : acmeMandate;
+    const publicKey = buyer ? techcorpPub : acmePub;
+    if (!url.searchParams.has("mandate_id")) {
+      const method = `${grant.principal_did}#key-1`;
+      return new Response(JSON.stringify({ id: grant.principal_did, verificationMethod: [{ id: method, type: "JsonWebKey2020", controller: grant.principal_did, publicKeyJwk: publicKeyToJwk(publicKey) }], assertionMethod: [method] }), { status: 200 });
+    }
+    const commitment = url.searchParams.has("session_id") && url.searchParams.has("offer_hash")
+      ? { session_id: url.searchParams.get("session_id")!, offer_hash: url.searchParams.get("offer_hash")! } : undefined;
+    const status = demoStatus(grant, buyer ? techcorpPriv : acmePriv, publicKey, url.searchParams.get("challenge") ?? "", commitment);
+    return new Response(JSON.stringify(status.receipt), { status: 200 });
+  }) as typeof fetch;
+
   const client = new A2CNClient({
     agentInfo: techcorpAgentInfo,
     privateKey: techcorpPriv,
     mandate: techcorpMandate,
+    authorityStatusProvider: async (grant, challenge) => demoStatus(grant, techcorpPriv, techcorpPub, challenge),
     fetchFn: fetch,
     authTokenFactory: () =>
       createJwt(TECHCORP_DID, serverCtx.SERVER_DID, techcorpPriv, {
@@ -315,7 +338,7 @@ async function main(dealType = "saas_renewal", impasseThreshold = 3): Promise<vo
     },
   };
   const coR2 = acmeCounteroffer(sessionId, 2, 2, termsR2, r1Offer.message_id as string);
-  serverCtx.manager.processMessage(sessionObj, coR2);
+  serverCtx.manager.processMessage(sessionObj, coR2, { responder: demoStatus(sessionObj.responder_mandate, acmePriv, acmePub, "demo-challenge") });
 
   log(
     "REQUEST  POST /sessions/{id}/messages  →  Counteroffer round 2  seq 2  (Acme → TechCorp)  $115,000",
@@ -381,7 +404,7 @@ async function main(dealType = "saas_renewal", impasseThreshold = 3): Promise<vo
     },
   };
   const coR4 = acmeCounteroffer(sessionId, 4, 4, termsR4, r3Offer.message_id as string);
-  serverCtx.manager.processMessage(sessionObj, coR4);
+  serverCtx.manager.processMessage(sessionObj, coR4, { responder: demoStatus(sessionObj.responder_mandate, acmePriv, acmePub, "demo-challenge") });
 
   log(
     "REQUEST  POST /sessions/{id}/messages  →  Counteroffer round 4  seq 4  (Acme → TechCorp)  $105,000",

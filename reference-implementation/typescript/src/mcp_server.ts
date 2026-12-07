@@ -139,8 +139,13 @@ export function didToBaseUrl(did: string): string {
  *   A2CN_AGENT_DID      Your agent's DID (default: did:web:mcp-agent.local)
  *   A2CN_AGENT_ID       Your agent's ID string (default: mcp-agent-001)
  *   A2CN_AGENT_ORG      Your organization name (default: MCP Agent)
+ *   A2CN_PRINCIPAL_DID, A2CN_MANDATE_ID and A2CN_AUTHORITY_STATUS_ENDPOINT
+ *   identify the principal's live grant and commitment-lease service.
  */
-export function createMcpContext(options: { fetchFn?: typeof fetch } = {}): McpContext {
+export function createMcpContext(options: {
+  fetchFn?: typeof fetch;
+  clientFactory?: (options: ConstructorParameters<typeof A2CNClient>[0]) => A2CNClient;
+} = {}): McpContext {
   const { privateKey, publicKey } = generateKeypair();
   const publicKeyJwk = publicKeyToJwk(publicKey);
 
@@ -173,10 +178,13 @@ export function createMcpContext(options: { fetchFn?: typeof fetch } = {}): McpC
     return {
       mandate_type: "declared",
       agent_id: agentId,
+      agent_did: agentDid,
       principal_organization: agentOrg,
       // The principal is a separate DID from the agent: an agent never
       // approves its own act (Section 14.1).
-      principal_did: `${agentDid}:principal`,
+      principal_did: process.env.A2CN_PRINCIPAL_DID ?? `${agentDid}:principal`,
+      ...(process.env.A2CN_MANDATE_ID ? { mandate_id: process.env.A2CN_MANDATE_ID } : {}),
+      ...(process.env.A2CN_AUTHORITY_STATUS_ENDPOINT ? { authority_status_endpoint: process.env.A2CN_AUTHORITY_STATUS_ENDPOINT } : {}),
       authorized_deal_types: [dealType],
       max_commitment_value: parseInt(process.env.A2CN_MAX_COMMITMENT ?? "100000000", 10),
       max_commitment_currency: "USD",
@@ -336,6 +344,18 @@ export function createMcpContext(options: { fetchFn?: typeof fetch } = {}): McpC
         return { error: "invalid_did", message: exc instanceof Error ? exc.message : String(exc) };
       }
 
+      if (myDid !== agentDid) {
+        return { error: "agent_did_mismatch", message: "my_did must match the configured MCP agent DID" };
+      }
+      const requiredAuthorityEnv = ["A2CN_PRINCIPAL_DID", "A2CN_MANDATE_ID", "A2CN_AUTHORITY_STATUS_ENDPOINT"];
+      if (requiredAuthorityEnv.some((name) => !process.env[name]?.trim())) {
+        return {
+          error: "authority_not_configured",
+          message: "Configure A2CN_PRINCIPAL_DID, A2CN_MANDATE_ID and A2CN_AUTHORITY_STATUS_ENDPOINT",
+        };
+      }
+      const mandate = makeMandate(dealType);
+
       // Fetch discovery to get the server's own DID (used as JWT audience).
       // Falls back to env override or counterparty DID if discovery fails.
       let serverDid = process.env.A2CN_COUNTERPARTY_SERVER_DID ?? "";
@@ -373,13 +393,14 @@ export function createMcpContext(options: { fetchFn?: typeof fetch } = {}): McpC
           expSeconds: 300,
         });
 
-      const client = new A2CNClient({
+      const clientOptions: ConstructorParameters<typeof A2CNClient>[0] = {
         agentInfo: makeAgentInfo(myDid),
         privateKey,
-        mandate: makeMandate(dealType),
+        mandate,
         fetchFn: ctx.fetchFn,
         authTokenFactory: tokenFactory,
-      });
+      };
+      const client = options.clientFactory ? options.clientFactory(clientOptions) : new A2CNClient(clientOptions);
 
       let ack: Dict;
       try {
@@ -599,7 +620,7 @@ export function createMcpContext(options: { fetchFn?: typeof fetch } = {}): McpC
       }
 
       // Fetch the authoritative transaction record from the counterparty's server
-      let record: Dict = {};
+      let record: Dict;
       try {
         record = await client.getTransactionRecord(entry.endpoint, sessionId);
       } catch {

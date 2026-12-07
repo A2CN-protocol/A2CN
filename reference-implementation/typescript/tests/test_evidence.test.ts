@@ -1,3 +1,4 @@
+import { SyntheticAuthoritySessionManager as SessionManager } from "./support/synthetic-authority.js";
 /** Tests for producer-sealed Session Evidence Records. */
 
 import { randomUUID } from "node:crypto";
@@ -28,7 +29,7 @@ import {
   generateTransactionRecord,
   verifyTransactionRecord,
 } from "../src/a2cn/record.js";
-import { Session, SessionManager, SessionState } from "../src/a2cn/session.js";
+import { Session, SessionState } from "../src/a2cn/session.js";
 import {
   PROTOCOL_ACT_VERSION,
   rebuildSignedAct,

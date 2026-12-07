@@ -18,7 +18,6 @@ import pytest
 from a2cn.evidence import (
     EVIDENCE_REASON_MONEY_BASIS_CURRENCY_UNSUPPORTED,
     EVIDENCE_REASON_MONEY_BASIS_EXPONENT_MISMATCH,
-    verify_session_evidence_record,
     verify_session_evidence_record_reason,
 )
 from a2cn.verify import EXIT_REFUSED, EXIT_VERIFIED, run

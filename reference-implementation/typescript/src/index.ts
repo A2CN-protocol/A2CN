@@ -7,6 +7,7 @@
  * `a2cn` package; they run from a source checkout.
  */
 
+export * from "./a2cn/authority.js";
 export * from "./a2cn/client.js";
 export * from "./a2cn/crypto.js";
 export * from "./a2cn/did.js";

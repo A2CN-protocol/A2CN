@@ -1,3 +1,4 @@
+import { SyntheticAuthoritySessionManager as SessionManager, SyntheticAuthorityClient as A2CNClient } from "./support/synthetic-authority.js";
 /**
  * Lookups keyed by caller input read and write own properties only.
  *
@@ -17,7 +18,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import { A2CNClient } from "../src/a2cn/client.js";
+
 import {
   generateKeypair,
   hashObject,
@@ -30,7 +31,7 @@ import { assessSessionEvidenceRecord, generateSessionEvidenceRecord } from "../s
 import { InvitationStore } from "../src/a2cn/invitation.js";
 import { dropNone, rebuildSignedAct, signedActHash, type Dict } from "../src/a2cn/messages.js";
 import { verifyTransactionRecordReason } from "../src/a2cn/record.js";
-import { A2CNError, Session, SessionManager, SessionState } from "../src/a2cn/session.js";
+import { A2CNError, Session, SessionState } from "../src/a2cn/session.js";
 import { InMemorySessionStore, RedisSessionStore } from "../src/a2cn/session_store.js";
 import { a2cnRecordToDocusignEnvelope } from "../src/adapters/docusign_adapter.js";
 import { webhookBodyForSignature } from "../src/adapters/vendr_adapter.js";
@@ -85,10 +86,14 @@ function expectNoSharedPrototypeWrites(): void {
 
 beforeEach(() => {
   expectNoSharedPrototypeWrites();
+  vi.stubEnv("A2CN_PRINCIPAL_DID", "did:web:principal.example");
+  vi.stubEnv("A2CN_MANDATE_ID", "test-grant");
+  vi.stubEnv("A2CN_AUTHORITY_STATUS_ENDPOINT", "https://authority.example/status");
 });
 
 afterEach(() => {
   expectNoSharedPrototypeWrites();
+  vi.unstubAllEnvs();
 });
 
 /** A JSON object with an own `__proto__` member, as JSON.parse builds one. */
@@ -682,7 +687,7 @@ async function mcpInitiate(
 
 test.each(INHERITED_IDS)("MCP stores a session acknowledged as %j as an ordinary entry", async (id) => {
   const posted: Dict[] = [];
-  const ctx = createMcpContext({ fetchFn: mcpFetch(id, posted) });
+  const ctx = createMcpContext({ fetchFn: mcpFetch(id, posted), clientFactory: (options) => new A2CNClient(options) });
   const started = await mcpInitiate(ctx);
   expect(started.error).toBeUndefined();
   expect(started.session_id).toBe(id);
@@ -711,7 +716,7 @@ test.each(INHERITED_IDS)("MCP keeps a session %j whose opening offer failed", as
 
 test("MCP custom terms keep an own __proto__ member", async () => {
   const posted: Dict[] = [];
-  const ctx = createMcpContext({ fetchFn: mcpFetch("s-mcp", posted) });
+  const ctx = createMcpContext({ fetchFn: mcpFetch("s-mcp", posted), clientFactory: (options) => new A2CNClient(options) });
   const started = await mcpInitiate(ctx, withOwnProto({ seat_count: 10 }, { tier: "gold" }));
   expect(started.error).toBeUndefined();
   const opening = posted[0].terms as Dict;

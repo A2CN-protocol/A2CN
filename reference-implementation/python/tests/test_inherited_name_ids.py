@@ -24,7 +24,7 @@ from a2cn.crypto import (
 from a2cn.did import VerificationMethodNotFoundError, get_verification_method
 from a2cn.invitation import InvitationStore
 from a2cn.messages import _drop_none, rebuild_signed_act, signed_act_hash
-from a2cn.session import A2CNError, SessionManager, SessionState
+from a2cn.session import A2CNError, SessionState
 from a2cn.session_store import InMemorySessionStore, RedisSessionStore
 from adapters.vendr_adapter import webhook_body_for_signature
 from tests.conftest import (
@@ -34,6 +34,7 @@ from tests.conftest import (
     make_session_init,
     sign_decline,
 )
+from tests.synthetic_authority import SyntheticAuthoritySessionManager as SessionManager
 
 INHERITED_IDS = ["__proto__", "constructor", "toString"]
 A2CN_CT = "application/a2cn+json"

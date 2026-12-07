@@ -59,7 +59,6 @@ from a2cn.crypto import (
     generate_keypair,
     public_key_to_jwk,
     create_jwt,
-    hash_object,
     sign_jws,
 )
 from a2cn.messages import SIGNED_ACT_SIGNATURE_FIELDS, negotiated_protocol_version, signed_act_hash
@@ -85,6 +84,9 @@ mcp = FastMCP(
 #   A2CN_AGENT_DID      Your agent's DID (default: did:web:mcp-agent.local)
 #   A2CN_AGENT_ID       Your agent's ID string (default: mcp-agent-001)
 #   A2CN_AGENT_ORG      Your organization name (default: MCP Agent)
+#   A2CN_PRINCIPAL_DID  The grant issuer's DID
+#   A2CN_MANDATE_ID     The issuer's stable grant identifier
+#   A2CN_AUTHORITY_STATUS_ENDPOINT  HTTPS status and commitment-lease endpoint
 #
 # The ephemeral keypair is regenerated every time the server starts.
 # For production, load a stable key from A2CN_PRIVATE_KEY_FILE.
@@ -97,6 +99,7 @@ _agent_did: str = os.environ.get("A2CN_AGENT_DID", "did:web:mcp-agent.local")
 _agent_id: str = os.environ.get("A2CN_AGENT_ID", "mcp-agent-001")
 _agent_org: str = os.environ.get("A2CN_AGENT_ORG", "MCP Agent")
 _verification_method: str = f"{_agent_did}#key-1"
+_authority_status_provider = None  # Optional trusted local authority adapter.
 
 # Public DID document — counterparty A2CN servers can call register_did_document()
 # with this so they can verify JWT signatures without live HTTP resolution.
@@ -188,10 +191,13 @@ def _make_mandate(deal_type: str) -> dict:
     return {
         "mandate_type": "declared",
         "agent_id": _agent_id,
+        "agent_did": _agent_did,
         "principal_organization": _agent_org,
         # The principal is a separate DID from the agent: an agent never
         # approves its own act (Section 14.1).
-        "principal_did": f"{_agent_did}:principal",
+        "principal_did": os.environ.get("A2CN_PRINCIPAL_DID", f"{_agent_did}:principal"),
+        **({"mandate_id": os.environ["A2CN_MANDATE_ID"]} if os.environ.get("A2CN_MANDATE_ID") else {}),
+        **({"authority_status_endpoint": os.environ["A2CN_AUTHORITY_STATUS_ENDPOINT"]} if os.environ.get("A2CN_AUTHORITY_STATUS_ENDPOINT") else {}),
         "authorized_deal_types": [deal_type],
         "max_commitment_value": int(os.environ.get("A2CN_MAX_COMMITMENT", "100000000")),
         "max_commitment_currency": "USD",
@@ -389,6 +395,18 @@ async def a2cn_initiate_session(
     except ValueError as exc:
         return {"error": "invalid_did", "message": str(exc)}
 
+    if my_did != _agent_did:
+        return {"error": "agent_did_mismatch", "message": "my_did must match the configured MCP agent DID"}
+    required_authority_env = (
+        "A2CN_PRINCIPAL_DID", "A2CN_MANDATE_ID", "A2CN_AUTHORITY_STATUS_ENDPOINT",
+    )
+    if any(not os.environ.get(name, "").strip() for name in required_authority_env):
+        return {
+            "error": "authority_not_configured",
+            "message": "Configure A2CN_PRINCIPAL_DID, A2CN_MANDATE_ID and A2CN_AUTHORITY_STATUS_ENDPOINT",
+        }
+    mandate = _make_mandate(deal_type)
+
     # Fetch discovery to get the server's own DID (used as JWT audience).
     # Falls back to env override or counterparty DID if discovery fails.
     server_did = os.environ.get("A2CN_COUNTERPARTY_SERVER_DID", "")
@@ -421,8 +439,9 @@ async def a2cn_initiate_session(
     client = A2CNClient(
         agent_info=_make_agent_info(my_did),
         private_key=_private_key,
-        mandate=_make_mandate(deal_type),
+        mandate=mandate,
         http_client=http_client,
+        authority_status_provider=_authority_status_provider,
     )
 
     try:

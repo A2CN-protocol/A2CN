@@ -66,10 +66,26 @@ dev = [
     "a2cn[mcp]",
     "pytest>=9.0.3",
     "pytest-asyncio>=1.3",
+    "pytest-cov>=7.1.0",
     "python-multipart>=0.0.31",
     "respx>=0.22",
+    "ruff>=0.17.6",
 ]
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["a2cn*"]
+
+[tool.coverage.run]
+source = ["a2cn.authority", "a2cn.client", "a2cn.server", "a2cn.session", "mcp_server"]
+
+[tool.coverage.report]
+precision = 2
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# These entry points intentionally configure import paths before importing.
+"examples/*.py" = ["E402"]
+"tests/test_mcp_server.py" = ["E402"]

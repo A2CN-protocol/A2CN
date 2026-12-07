@@ -1,3 +1,4 @@
+import { SyntheticAuthorityClient as A2CNClient } from "./support/synthetic-authority.js";
 /**
  * Tests for mcp_server — six A2CN MCP tools.
  *
@@ -6,10 +7,10 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { createMcpContext, type McpContext } from "../src/mcp_server.js";
-import { A2CNClient } from "../src/a2cn/client.js";
+import { HttpStatusError } from "../src/a2cn/client.js";
 import { verifyJws } from "../src/a2cn/crypto.js";
 import { signedActHash, type Dict } from "../src/a2cn/messages.js";
 import { A2CNError } from "../src/a2cn/session.js";
@@ -83,6 +84,13 @@ const TRANSACTION_RECORD: Dict = {
   generated_at: "2026-04-01T10:03:00Z",
   outcome: "COMPLETED",
 };
+
+beforeEach(() => {
+  vi.stubEnv("A2CN_PRINCIPAL_DID", "did:web:principal.example");
+  vi.stubEnv("A2CN_MANDATE_ID", "test-grant");
+  vi.stubEnv("A2CN_AUTHORITY_STATUS_ENDPOINT", "https://authority.example/status");
+});
+afterEach(() => vi.unstubAllEnvs());
 
 // ---------------------------------------------------------------------------
 // Fake fetch routing
@@ -249,9 +257,39 @@ test("discover invalid did", async () => {
 // Tool 2: a2cn_initiate_session
 // ---------------------------------------------------------------------------
 
+test.each(["A2CN_PRINCIPAL_DID", "A2CN_MANDATE_ID", "A2CN_AUTHORITY_STATUS_ENDPOINT"])(
+  "initiate session requires %s before any network request", async (missing) => {
+    vi.stubEnv(missing, "");
+    let requests = 0;
+    const ctx = createMcpContext({ fetchFn: (async () => { requests++; throw new Error("unexpected fetch"); }) as typeof fetch });
+    const result = await ctx.a2cnInitiateSession({
+      counterparty_did: COUNTERPARTY_DID, deal_type: "saas_renewal", my_did: ctx.agentDid,
+      initial_offer_total_value_cents: 9_500_000, currency: "USD", max_rounds: 6,
+      payment_terms_net_days: 30, subject: "test",
+    });
+    expect(result.error).toBe("authority_not_configured");
+    expect(requests).toBe(0);
+    expect(Object.keys(ctx.sessions)).toHaveLength(0);
+  },
+);
+
+test("initiate session rejects another agent DID before any network request", async () => {
+  let requests = 0;
+  const ctx = createMcpContext({ fetchFn: (async () => { requests++; throw new Error("unexpected fetch"); }) as typeof fetch });
+  const result = await ctx.a2cnInitiateSession({
+    counterparty_did: COUNTERPARTY_DID, deal_type: "saas_renewal", my_did: "did:web:someone-else.example",
+    initial_offer_total_value_cents: 9_500_000, currency: "USD", max_rounds: 6,
+    payment_terms_net_days: 30, subject: "test",
+  });
+  expect(result.error).toBe("agent_did_mismatch");
+  expect(requests).toBe(0);
+  expect(Object.keys(ctx.sessions)).toHaveLength(0);
+});
+
 test("initiate session success", async () => {
   // Full happy path: discovery → POST /sessions → POST /sessions/{id}/messages.
   const ctx = createMcpContext({
+    clientFactory: (options) => new A2CNClient(options),
     fetchFn: routedFetch([
       {
         method: "GET",
@@ -592,6 +630,54 @@ test("inject counterparty offer updates store", () => {
 test("inject counterparty offer unknown session", () => {
   const ctx = createMcpContext();
   expect(() => ctx.injectCounterpartyOffer("no-such-session", SAMPLE_CP_OFFER)).toThrow();
+});
+
+test.each(["offer", "accept"] as const)("MCP %s reports HTTP and network failures without completing", async (action) => {
+  for (const failure of ["json", "text", "network"] as const) {
+    const ctx = createMcpContext();
+    seedSession(ctx, { cpOffer: SAMPLE_CP_OFFER });
+    const entry = ctx.sessions[SESSION_ID];
+    const error = failure === "network"
+      ? new Error("offline")
+      : new HttpStatusError(403, failure === "json" ? '{"error":"refused"}' : "refused", BASE_URL);
+    if (action === "offer") vi.spyOn(entry.client, "sendOffer").mockRejectedValue(error);
+    else vi.spyOn(entry.client, "sendAcceptance").mockRejectedValue(error);
+    const result = action === "offer"
+      ? await ctx.a2cnSendOffer({ session_id: SESSION_ID, total_value_cents: 10_000_000, payment_terms_net_days: 30, custom_terms: { seats: 5 } })
+      : await ctx.a2cnAccept(SESSION_ID);
+    const expected = failure === "network"
+      ? (action === "offer" ? "offer_send_failed" : "acceptance_failed")
+      : (action === "offer" ? "offer_rejected_by_server" : "acceptance_rejected_by_server");
+    expect(result.error).toBe(expected);
+    expect(entry.status).toBe("NEGOTIATING");
+    if (failure === "text") expect(result.detail).toEqual({});
+  }
+});
+
+test("MCP acceptance stays completed when the transaction record is unavailable", async () => {
+  const ctx = createMcpContext();
+  seedSession(ctx, { cpOffer: SAMPLE_CP_OFFER });
+  const entry = ctx.sessions[SESSION_ID];
+  vi.spyOn(entry.client, "sendAcceptance").mockResolvedValue({});
+  vi.spyOn(entry.client, "getTransactionRecord").mockRejectedValue(new Error("offline"));
+  const result = await ctx.a2cnAccept(SESSION_ID);
+  expect(result.status).toBe("COMPLETED");
+  expect(result.transaction_record).toEqual({});
+});
+
+test.each(["version", "http", "network"] as const)("MCP rejection handles %s failures", async (failure) => {
+  const fetchFn: typeof fetch = async () => {
+    if (failure === "network") throw new Error("offline");
+    return new Response("unavailable", { status: 503 });
+  };
+  const ctx = createMcpContext({ fetchFn });
+  seedSession(ctx, { cpOffer: SAMPLE_CP_OFFER });
+  const entry = ctx.sessions[SESSION_ID];
+  entry.tokenFactory = async () => "test-token";
+  if (failure === "version") entry.client._sessions[SESSION_ID].session_init.protocol_version = "0.2";
+  const result = await ctx.a2cnReject(SESSION_ID, "outside budget");
+  expect(result.error).toBe("rejection_failed");
+  expect(entry.status).toBe("NEGOTIATING");
 });
 
 // A counteroffer the client refuses must leave no trace in the MCP entry: not in

@@ -18,7 +18,7 @@ from __future__ import annotations
 import copy
 import uuid
 
-from a2cn.crypto import generate_keypair, public_key_to_jwk, sign_jws
+from a2cn.crypto import generate_keypair, sign_jws
 from a2cn.evidence import (
     assess_session_evidence_record,
     verify_session_evidence_record,
@@ -29,13 +29,11 @@ from a2cn.messages import (
     rebuild_signed_act,
     signed_act_hash,
 )
-from tests.conftest import INITIATOR_DID, RESPONDER_DID, make_did_document
+from tests.conftest import INITIATOR_DID, RESPONDER_DID
 from tests.test_evidence import (
     INITIATOR_PRIVATE_KEY,
-    INITIATOR_PUBLIC_KEY,
     INITIATOR_VM,
     RESPONDER_PRIVATE_KEY,
-    RESPONDER_PUBLIC_KEY,
     RESPONDER_VM,
     _generate,
     _make_session,

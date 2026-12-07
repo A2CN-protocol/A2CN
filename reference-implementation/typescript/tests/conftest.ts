@@ -10,6 +10,7 @@ import {
   signJws,
 } from "../src/a2cn/crypto.js";
 import { createServerContext, type ServerContext } from "../src/a2cn/server.js";
+import { installSyntheticAuthority } from "./support/synthetic-authority.js";
 import {
   PROTOCOL_ACT_VERSION,
   SIGNED_ACT_SIGNATURE_FIELDS,
@@ -265,8 +266,9 @@ export interface ServerFixture {
  * Fresh server + fixtures (mirror of conftest test_client / raw_test_client /
  * responder_test_client). Each call is fully isolated.
  */
-export function freshServer(): ServerFixture {
+export function freshServer({ syntheticAuthority = true }: { syntheticAuthority?: boolean } = {}): ServerFixture {
   const ctx = createServerContext();
+  if (syntheticAuthority) installSyntheticAuthority(ctx.manager);
   const initiatorKeypair = generateKeypair();
   const responderKeypair = generateKeypair();
   const initiatorDidDoc = makeInitiatorDidDoc(initiatorKeypair);

@@ -10,13 +10,12 @@ from __future__ import annotations
 import copy
 import json
 import sys
-import os
 import uuid
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-import pytest_asyncio
 import respx
 
 # Skip only when mcp is not installed; an installed mcp that fails to import is
@@ -29,10 +28,10 @@ if str(_REPO_PY) not in sys.path:
     sys.path.insert(0, str(_REPO_PY))
 
 import mcp_server
-from a2cn.client import A2CNClient
-from a2cn.crypto import generate_keypair, verify_jws
+from a2cn.crypto import verify_jws
 from a2cn.messages import signed_act_hash
 from a2cn.session import A2CNError
+from tests.synthetic_authority import SyntheticAuthorityClient as A2CNClient
 
 # ---------------------------------------------------------------------------
 # Constants shared across tests
@@ -111,9 +110,13 @@ TRANSACTION_RECORD = {
 
 
 @pytest.fixture(autouse=True)
-def clear_sessions():
+def clear_sessions(monkeypatch):
     """Reset MCP in-memory session store before and after each test."""
     mcp_server._sessions.clear()
+    monkeypatch.setenv("A2CN_PRINCIPAL_DID", "did:web:principal.example")
+    monkeypatch.setenv("A2CN_MANDATE_ID", "test-grant")
+    monkeypatch.setenv("A2CN_AUTHORITY_STATUS_ENDPOINT", "https://authority.example/status")
+    monkeypatch.setattr(mcp_server, "A2CNClient", A2CNClient)
     yield
     mcp_server._sessions.clear()
 
@@ -247,6 +250,69 @@ async def test_discover_invalid_did():
 # ---------------------------------------------------------------------------
 # Tool 2: a2cn_initiate_session
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["A2CN_PRINCIPAL_DID", "A2CN_MANDATE_ID", "A2CN_AUTHORITY_STATUS_ENDPOINT"])
+async def test_initiate_session_requires_authority_before_network(monkeypatch, missing):
+    monkeypatch.delenv(missing, raising=False)
+    with respx.mock(assert_all_called=False) as mock:
+        result = await mcp_server.a2cn_initiate_session(
+            counterparty_did=COUNTERPARTY_DID, deal_type="saas_renewal",
+            my_did=mcp_server._agent_did, initial_offer_total_value_cents=9_500_000,
+            currency="USD", max_rounds=6, payment_terms_net_days=30, subject="test",
+        )
+        assert not mock.calls
+    assert result["error"] == "authority_not_configured"
+    assert not mcp_server._sessions
+
+
+@pytest.mark.asyncio
+async def test_initiate_session_rejects_other_agent_did_before_network():
+    with respx.mock(assert_all_called=False) as mock:
+        result = await mcp_server.a2cn_initiate_session(
+            counterparty_did=COUNTERPARTY_DID, deal_type="saas_renewal",
+            my_did="did:web:someone-else.example", initial_offer_total_value_cents=9_500_000,
+            currency="USD", max_rounds=6, payment_terms_net_days=30, subject="test",
+        )
+        assert not mock.calls
+    assert result["error"] == "agent_did_mismatch"
+    assert not mcp_server._sessions
+
+
+@pytest.mark.asyncio
+async def test_initiate_session_rejects_invalid_counterparty_did():
+    result = await mcp_server.a2cn_initiate_session(
+        counterparty_did="mailto:agent@example.com", deal_type="saas_renewal",
+        my_did=mcp_server._agent_did, initial_offer_total_value_cents=1,
+        currency="USD", max_rounds=2, payment_terms_net_days=30, subject="test",
+    )
+    assert result["error"] == "invalid_did"
+    assert not mcp_server._sessions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["session", "opening_offer"])
+async def test_initiation_reports_network_failure_and_preserves_created_session(stage):
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get(f"{BASE_URL}/.well-known/a2cn-agent").mock(side_effect=httpx.ConnectError("discovery offline"))
+        if stage == "session":
+            mock.post(f"{BASE_URL}/sessions").mock(side_effect=httpx.ConnectError("session offline"))
+        else:
+            mock.post(f"{BASE_URL}/sessions").mock(return_value=httpx.Response(201, json=SESSION_ACK))
+            mock.post(url__regex=rf"{BASE_URL}/sessions/.+/messages").mock(return_value=httpx.Response(403, text="refused"))
+        result = await mcp_server.a2cn_initiate_session(
+            counterparty_did=COUNTERPARTY_DID, deal_type="saas_renewal", my_did=mcp_server._agent_did,
+            initial_offer_total_value_cents=9_500_000, currency="USD", max_rounds=6,
+            payment_terms_net_days=30, subject="test", custom_terms={"seat_count": 10}, impasse_threshold=2,
+        )
+    if stage == "session":
+        assert result["error"] == "session_init_error"
+        assert not mcp_server._sessions
+    else:
+        assert result["error"] == "opening_offer_failed"
+        assert result["session_id"] in mcp_server._sessions
+        await mcp_server._sessions[result["session_id"]]["http_client"].aclose()
 
 
 @pytest.mark.asyncio
@@ -623,3 +689,82 @@ async def test_a_refused_counteroffer_leaves_the_session_entry_unchanged(name):
     assert result["error"] == "no_counterparty_offer"
     assert not messages.called
     assert entry["status"] == "NEGOTIATING"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["offer", "accept"])
+@pytest.mark.parametrize("failure", ["http_json", "http_text", "network"])
+async def test_mcp_reports_counterparty_and_network_errors_without_completing(action, failure, monkeypatch):
+    entry = _seed_session(cp_offer=SAMPLE_CP_OFFER)
+    request = httpx.Request("POST", f"{BASE_URL}/messages")
+    response = httpx.Response(403, request=request, json={"error": "refused"}) if failure == "http_json" else httpx.Response(403, request=request, text="refused")
+    error = httpx.ConnectError("offline", request=request) if failure == "network" else httpx.HTTPStatusError("refused", request=request, response=response)
+    method = "send_offer" if action == "offer" else "send_acceptance"
+    monkeypatch.setattr(entry["client"], method, AsyncMock(side_effect=error))
+    if action == "offer":
+        result = await mcp_server.a2cn_send_offer(SESSION_ID, 10_000_000, 30, custom_terms={"seats": 5})
+    else:
+        result = await mcp_server.a2cn_accept(SESSION_ID)
+    expected = {
+        ("offer", "network"): "offer_send_failed",
+        ("offer", "http_json"): "offer_rejected_by_server",
+        ("offer", "http_text"): "offer_rejected_by_server",
+        ("accept", "network"): "acceptance_failed",
+        ("accept", "http_json"): "acceptance_rejected_by_server",
+        ("accept", "http_text"): "acceptance_rejected_by_server",
+    }
+    assert result["error"] == expected[(action, failure)]
+    assert entry["status"] == "NEGOTIATING"
+    if failure == "http_text":
+        assert result["detail"] == {}
+    await entry["http_client"].aclose()
+
+
+@pytest.mark.asyncio
+async def test_mcp_acceptance_remains_completed_when_record_fetch_fails(monkeypatch):
+    entry = _seed_session(cp_offer=SAMPLE_CP_OFFER)
+    monkeypatch.setattr(entry["client"], "send_acceptance", AsyncMock())
+    monkeypatch.setattr(entry["client"], "get_transaction_record", AsyncMock(side_effect=ConnectionError("offline")))
+    result = await mcp_server.a2cn_accept(SESSION_ID)
+    assert result["status"] == "COMPLETED"
+    assert result["transaction_record"] == {}
+    assert entry["status"] == "COMPLETED"
+    await entry["http_client"].aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["version", "http", "network"])
+async def test_mcp_rejection_failure_leaves_session_active(failure):
+    entry = _seed_session(cp_offer=SAMPLE_CP_OFFER)
+    if failure == "version":
+        entry["client"]._sessions[SESSION_ID]["session_init"]["protocol_version"] = "0.2"
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.post(url__regex=rf"{BASE_URL}/sessions/.+/messages")
+        if failure == "network":
+            route.mock(side_effect=httpx.ConnectError("offline"))
+        else:
+            route.mock(return_value=httpx.Response(503, text="unavailable"))
+        result = await mcp_server.a2cn_reject(SESSION_ID, "outside budget")
+    assert result["error"] == "rejection_failed"
+    assert entry["status"] == "NEGOTIATING"
+    await entry["http_client"].aclose()
+
+
+def test_did_web_paths_are_resolved_to_https():
+    assert mcp_server._did_to_base_url("did:web:company.example:team:agents") == "https://company.example/team/agents"
+
+
+@pytest.mark.parametrize("http_mode", [False, True])
+def test_mcp_cli_selects_the_requested_transport(monkeypatch, http_mode):
+    import runpy
+    import uvicorn
+    from mcp.server.fastmcp import FastMCP
+
+    calls = []
+    monkeypatch.setattr(FastMCP, "run", lambda _server, **kwargs: calls.append(("stdio", kwargs)))
+    monkeypatch.setattr(FastMCP, "streamable_http_app", lambda _server: "test-app")
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: calls.append((app, kwargs)))
+    monkeypatch.setattr(sys, "argv", ["mcp_server.py", "--http", "--port", "8123"] if http_mode else ["mcp_server.py"])
+    runpy.run_path(str(_REPO_PY / "mcp_server.py"), run_name="__main__")
+    expected = [("test-app", {"host": "0.0.0.0", "port": 8123})] if http_mode else [("stdio", {"transport": "stdio"})]
+    assert calls == expected

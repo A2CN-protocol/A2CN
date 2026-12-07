@@ -24,14 +24,14 @@ from pathlib import Path
 import httpx
 import pytest
 
-from a2cn.client import A2CNClient
 from a2cn.crypto import generate_keypair
 from a2cn.messages import (
     ESTABLISHMENT_WIRE_VERSIONS,
     PROTOCOL_ACT_VERSION,
     SUPPORTED_WIRE_VERSIONS,
 )
-from a2cn.session import A2CNError, SessionManager, check_session_versions
+from a2cn.session import A2CNError, check_session_versions
+from tests.synthetic_authority import SyntheticAuthoritySessionManager as SessionManager, SyntheticAuthorityClient as A2CNClient
 
 VECTOR = json.loads(
     (

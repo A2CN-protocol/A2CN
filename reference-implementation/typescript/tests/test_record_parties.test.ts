@@ -1,3 +1,4 @@
+import { SyntheticAuthoritySessionManager as SessionManager } from "./support/synthetic-authority.js";
 /**
  * Section 9.5 steps 10 to 12: a TransactionRecord is signed one act by each of its two parties.
  *
@@ -34,7 +35,7 @@ import {
   verifyTransactionRecordReason,
   type DidResolver,
 } from "../src/a2cn/record.js";
-import { SessionManager, SessionState } from "../src/a2cn/session.js";
+import { SessionState } from "../src/a2cn/session.js";
 import { REPO_ROOT } from "./support/paths.js";
 
 const VECTORS = join(REPO_ROOT, "spec", "test-vectors");

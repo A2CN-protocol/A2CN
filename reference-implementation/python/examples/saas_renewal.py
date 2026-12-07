@@ -22,7 +22,8 @@ Run with:
 """
 
 from __future__ import annotations
-import sys, io
+import sys
+import io
 if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
@@ -82,7 +83,7 @@ async def wait_for_server(url: str, timeout: float = 10.0) -> None:
         deadline = time.time() + timeout
         while time.time() < deadline:
             try:
-                r = await client.get(url)
+                await client.get(url)
                 return
             except Exception:
                 await asyncio.sleep(0.1)
@@ -102,6 +103,8 @@ async def main(deal_type: str = "saas_renewal", impasse_threshold: int = 3) -> N
     from a2cn.server import app, configure_responder, manager, register_did_document
     from a2cn.client import A2CNClient
     from a2cn.record import generate_transaction_record
+    from contextlib import asynccontextmanager
+    from demo_authority import demo_status
 
     if deal_type != "saas_renewal":
         print(f"  [demo] Using deal_type={deal_type!r}, impasse_threshold={impasse_threshold}")
@@ -123,7 +126,10 @@ async def main(deal_type: str = "saas_renewal", impasse_threshold: int = 3) -> N
 
     acme_mandate = {
         "mandate_type": "declared",
+        "mandate_id": "demo-acme-grant",
+        "authority_status_endpoint": "https://authority.example/demo/acme",
         "agent_id": "sales-agent-acme-007",
+        "agent_did": ACME_DID,
         "principal_organization": "Acme Corp",
         "principal_did": f"{ACME_DID}:principal",
         "authorized_deal_types": ["saas_renewal"],
@@ -198,7 +204,24 @@ async def main(deal_type: str = "saas_renewal", impasse_threshold: int = 3) -> N
     # -----------------------------------------------------------------------
     # 2. Initiator (TechCorp / buyer side) fetches discovery
     # -----------------------------------------------------------------------
-    async with httpx.AsyncClient(auth=_DemoAuth()) as http:
+    async def authority_for_role(session, role, *, commitment=None):
+        grant = session.initiator_mandate if role == "initiator" else session.responder_mandate
+        private, public = (techcorp_priv, techcorp_pub) if role == "initiator" else (acme_priv, acme_pub)
+        return demo_status(grant, private, public, "demo-challenge", commitment)
+
+    async def buyer_status(grant, challenge):
+        return demo_status(grant, techcorp_priv, techcorp_pub, challenge)
+
+    @asynccontextmanager
+    async def demo_authority_source():
+        old_fetch = server_module._fetch_authority_status
+        server_module._fetch_authority_status = authority_for_role
+        try:
+            yield
+        finally:
+            server_module._fetch_authority_status = old_fetch
+
+    async with demo_authority_source(), httpx.AsyncClient(auth=_DemoAuth()) as http:
         # Serve discovery document from the server itself for this demo
         # (in production this would be fetched from the seller's domain)
         techcorp_agent_info = {
@@ -211,7 +234,10 @@ async def main(deal_type: str = "saas_renewal", impasse_threshold: int = 3) -> N
 
         techcorp_mandate = {
             "mandate_type": "declared",
+            "mandate_id": "demo-techcorp-grant",
+            "authority_status_endpoint": "https://authority.example/demo/techcorp",
             "agent_id": "procurement-agent-tc-001",
+            "agent_did": TECHCORP_DID,
             "principal_organization": "TechCorp Inc",
             "principal_did": f"{TECHCORP_DID}:principal",
             "authorized_deal_types": ["saas_renewal"],
@@ -226,6 +252,7 @@ async def main(deal_type: str = "saas_renewal", impasse_threshold: int = 3) -> N
             private_key=techcorp_priv,
             mandate=techcorp_mandate,
             http_client=http,
+            authority_status_provider=buyer_status,
         )
 
         print("✓ Discovery document fetched from seller")
@@ -363,7 +390,7 @@ async def main(deal_type: str = "saas_renewal", impasse_threshold: int = 3) -> N
             },
         }
         co_r2 = acme_counteroffer(session_id, 2, 2, terms_r2, r1_offer["message_id"])
-        manager.process_message(session_obj, co_r2)
+        manager.process_message(session_obj, co_r2, authority_statuses={"responder": await authority_for_role(session_obj, "responder")})
 
         _log("REQUEST  POST /sessions/{id}/messages  →  Counteroffer round 2  seq 2  (Acme → TechCorp)  $115,000",
              co_r2)
@@ -371,7 +398,7 @@ async def main(deal_type: str = "saas_renewal", impasse_threshold: int = 3) -> N
         # Update client state to track Acme's counteroffer
         client.process_incoming(session_id, co_r2)
 
-        print(f"✓ Round 1: TechCorp offers $95,000 — Acme counters $115,000")
+        print("✓ Round 1: TechCorp offers $95,000 — Acme counters $115,000")
 
         # -----------------------------------------------------------------------
         # Round 3: TechCorp counters $103,000 net-30
@@ -421,7 +448,7 @@ async def main(deal_type: str = "saas_renewal", impasse_threshold: int = 3) -> N
             },
         }
         co_r4 = acme_counteroffer(session_id, 4, 4, terms_r4, r3_offer["message_id"])
-        manager.process_message(session_obj, co_r4)
+        manager.process_message(session_obj, co_r4, authority_statuses={"responder": await authority_for_role(session_obj, "responder")})
 
         _log("REQUEST  POST /sessions/{id}/messages  →  Counteroffer round 4  seq 4  (Acme → TechCorp)  $105,000",
              co_r4)
@@ -429,7 +456,7 @@ async def main(deal_type: str = "saas_renewal", impasse_threshold: int = 3) -> N
         # Update client state
         client.process_incoming(session_id, co_r4)
 
-        print(f"✓ Round 2: TechCorp offers $103,000 — Acme counters $105,000 net-45")
+        print("✓ Round 2: TechCorp offers $103,000 — Acme counters $105,000 net-45")
 
         # -----------------------------------------------------------------------
         # TechCorp accepts Acme's $105K offer
@@ -437,7 +464,7 @@ async def main(deal_type: str = "saas_renewal", impasse_threshold: int = 3) -> N
         await client.send_acceptance(SELLER_ENDPOINT, ACME_DID, session_id, co_r4)
         _log("REQUEST  POST /sessions/{id}/messages  →  Acceptance  seq 5  (TechCorp → Acme)",
              client._sessions[session_id]["message_log"][-1])
-        print(f"✓ Round 4: TechCorp accepts $105,000")
+        print("✓ Round 4: TechCorp accepts $105,000")
 
         # -----------------------------------------------------------------------
         # Both sides generate transaction records independently
@@ -455,8 +482,8 @@ async def main(deal_type: str = "saas_renewal", impasse_threshold: int = 3) -> N
         assert server_record["record_hash"] == client_record["record_hash"], (
             f"MISMATCH!\n  server: {server_record['record_hash']}\n  client: {client_record['record_hash']}"
         )
-        print(f"✓ Buyer record_hash == Seller record_hash")
-        print(f"✓ A2CN bilateral session complete")
+        print("✓ Buyer record_hash == Seller record_hash")
+        print("✓ A2CN bilateral session complete")
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@
 import uuid
 import pytest
 
-from a2cn.session import Session, SessionManager, SessionState, A2CNError
+from a2cn.session import Session, SessionState, A2CNError
 from a2cn.crypto import (
     generate_ed25519_keypair,
     generate_keypair,
@@ -15,6 +15,7 @@ from a2cn.crypto import (
 from a2cn.messages import PROTOCOL_ACT_VERSION, signed_act_hash
 from a2cn.record import generate_audit_log
 from tests.conftest import make_did_document, sign_decline
+from tests.synthetic_authority import SyntheticAuthoritySessionManager as SessionManager
 
 
 INITIATOR_DID = "did:web:techcorp.example"
@@ -39,7 +40,7 @@ SESSION_INIT = {
         "agent_id": "tc-agent",
         "endpoint": "https://techcorp.example/api/a2cn",
     },
-    "initiator_mandate": {"mandate_type": "declared"},
+    "initiator_mandate": {"mandate_type": "declared", "valid_until": "2035-01-01T00:00:00Z"},
 }
 
 SESSION_ACK = {
@@ -62,7 +63,7 @@ SESSION_ACK = {
         "agent_id": "acme-agent",
         "endpoint": "http://localhost:8000",
     },
-    "responder_mandate": {"mandate_type": "declared"},
+    "responder_mandate": {"mandate_type": "declared", "valid_until": "2035-01-01T00:00:00Z"},
     "session_created_at": "2026-03-24T10:00:00Z",
     "current_turn": "initiator",
 }
@@ -534,6 +535,7 @@ def test_offer_at_max_commitment_value_accepted():
     sess.initiator_mandate = {
         "mandate_type": "declared",
         "principal_did": INITIATOR_DID,
+        "valid_until": "2035-01-01T00:00:00Z",
         "max_commitment_value": 9_500_000,
         "max_commitment_currency": "USD",
     }
@@ -550,6 +552,7 @@ def test_offer_over_max_commitment_value_rejected():
     sess.initiator_mandate = {
         "mandate_type": "declared",
         "principal_did": INITIATOR_DID,
+        "valid_until": "2035-01-01T00:00:00Z",
         "max_commitment_value": 9_499_999,
         "max_commitment_currency": "USD",
     }
@@ -558,7 +561,7 @@ def test_offer_over_max_commitment_value_rejected():
     with pytest.raises(A2CNError) as exc_info:
         mgr.process_message(sess, offer)
 
-    assert exc_info.value.code == "MANDATE_INVALID"
+    assert exc_info.value.code == "MANDATE_INSUFFICIENT"
     assert exc_info.value.http_status == 403
     assert sess.sequence_number == 0
     assert sess.state == SessionState.ACTIVE
@@ -569,6 +572,7 @@ def test_offer_currency_mismatch_rejected():
     sess.initiator_mandate = {
         "mandate_type": "declared",
         "principal_did": INITIATOR_DID,
+        "valid_until": "2035-01-01T00:00:00Z",
         "max_commitment_value": 20_000_000,
         "max_commitment_currency": "EUR",
     }
@@ -587,6 +591,7 @@ def test_acceptance_at_max_commitment_value_completes():
     sess.responder_mandate = {
         "mandate_type": "declared",
         "principal_did": RESPONDER_DID,
+        "valid_until": "2035-01-01T00:00:00Z",
         "max_commitment_value": 9_500_000,
         "max_commitment_currency": "USD",
     }
@@ -604,6 +609,7 @@ def test_acceptance_over_max_commitment_value_rejected():
     sess.responder_mandate = {
         "mandate_type": "declared",
         "principal_did": RESPONDER_DID,
+        "valid_until": "2035-01-01T00:00:00Z",
         "max_commitment_value": 9_499_999,
         "max_commitment_currency": "USD",
     }
@@ -614,7 +620,7 @@ def test_acceptance_over_max_commitment_value_rejected():
     with pytest.raises(A2CNError) as exc_info:
         mgr.process_message(sess, acceptance)
 
-    assert exc_info.value.code == "MANDATE_INVALID"
+    assert exc_info.value.code == "MANDATE_INSUFFICIENT"
     assert exc_info.value.http_status == 403
     assert sess.state == SessionState.NEGOTIATING
     assert sess.sequence_number == 1
@@ -626,6 +632,7 @@ def test_acceptance_currency_mismatch_rejected():
     sess.responder_mandate = {
         "mandate_type": "declared",
         "principal_did": RESPONDER_DID,
+        "valid_until": "2035-01-01T00:00:00Z",
         "max_commitment_value": 20_000_000,
         "max_commitment_currency": "EUR",
     }
@@ -729,6 +736,7 @@ def _approval_mandate(principal_did=INITIATOR_DID, approvers=(APPROVER_DID, ES25
     return {
         "mandate_type": "declared",
         "principal_did": principal_did,
+        "valid_until": "2035-01-01T00:00:00Z",
         "requires_human_approval_above": 9_000_000,
         "approval_operator_dids": list(approvers),
         **extra,

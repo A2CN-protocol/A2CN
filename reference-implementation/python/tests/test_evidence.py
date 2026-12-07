@@ -24,8 +24,9 @@ from a2cn.evidence import (
 )
 from a2cn.messages import PROTOCOL_ACT_VERSION, signed_act_hash
 from a2cn.record import A2CN_NAMESPACE, generate_transaction_record, verify_transaction_record
-from a2cn.session import Session, SessionManager, SessionState
+from a2cn.session import Session, SessionState
 from tests.conftest import INITIATOR_DID, RESPONDER_DID, make_did_document
+from tests.synthetic_authority import SyntheticAuthoritySessionManager as SessionManager
 
 
 INITIATOR_PRIVATE_KEY, INITIATOR_PUBLIC_KEY = generate_keypair()

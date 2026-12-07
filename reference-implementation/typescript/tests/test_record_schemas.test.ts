@@ -1,3 +1,4 @@
+import { SyntheticAuthoritySessionManager as SessionManager } from "./support/synthetic-authority.js";
 /**
  * The published record schemas, held to the implementation and the records it generates.
  *
@@ -47,7 +48,7 @@ import {
   TRANSACTION_RECORD_VERSION_WITH_BASIS,
   generateTransactionRecord,
 } from "../src/a2cn/record.js";
-import { SESSION_BASES, Session, SessionManager, SessionState } from "../src/a2cn/session.js";
+import { SESSION_BASES, Session, SessionState } from "../src/a2cn/session.js";
 import type { Dict } from "../src/a2cn/messages.js";
 import { REPO_ROOT } from "./support/paths.js";
 

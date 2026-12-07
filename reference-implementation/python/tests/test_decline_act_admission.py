@@ -30,14 +30,14 @@ from pathlib import Path
 
 import pytest
 
-from a2cn.crypto import generate_keypair, public_key_to_jwk, sign_jws
+from a2cn.crypto import public_key_to_jwk, sign_jws
 from a2cn.messages import (
     PROTOCOL_ACT_VERSION,
     SIGNED_ACT_SIGNATURE_FIELDS,
     Withdrawal,
     signed_act_hash,
 )
-from a2cn.session import A2CNError, SessionManager, SessionState
+from a2cn.session import A2CNError, SessionState
 from tests.conftest import make_did_document, sign_decline
 from tests.test_session import (
     INITIATOR_DID,
@@ -50,6 +50,7 @@ from tests.test_session import (
     SESSION_INIT,
     _make_offer,
 )
+from tests.synthetic_authority import SyntheticAuthoritySessionManager as SessionManager
 
 REPO_ROOT = Path(__file__).parents[3]
 VECTOR = json.loads(

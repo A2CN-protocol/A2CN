@@ -17,22 +17,18 @@ Test classes:
 
 from __future__ import annotations
 
-import json
 import sys
 import os
 
 import pytest
-import pytest_asyncio
 
 # Make the examples directory importable without an __init__.py
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "examples"))
 
 from llm_agent import (
-    DECISION_SCHEMA,
     NegotiationSkill,
     ProtocolAdapterError,
     MockLLM,
-    ClaudeLLM,
     validate_llm_decision,
     get_validated_decision,
     sanitize_terms_for_llm,

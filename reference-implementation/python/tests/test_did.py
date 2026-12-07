@@ -9,7 +9,7 @@ import httpx
 
 from a2cn.did import resolve_did_web, _did_web_to_url, get_verification_method, get_public_key
 from a2cn.crypto import generate_keypair, generate_ed25519_keypair, public_key_to_jwk
-from tests.conftest import INITIATOR_DID, RESPONDER_DID, make_did_document
+from tests.conftest import INITIATOR_DID, make_did_document
 
 
 # ---------------------------------------------------------------------------

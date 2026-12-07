@@ -11,6 +11,11 @@
       ]
     }
   },
+  "current_behavior": {
+    "accepted": true,
+    "session_state": "ACTIVE",
+    "reason": "The declared mandate schema and reference implementation do not enforce an allowed-counterparty list."
+  },
   "expect": {
     "accepted": false,
     "error_code": "MANDATE_INVALID",

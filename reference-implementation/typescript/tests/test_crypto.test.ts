@@ -1,6 +1,6 @@
 /** Tests for a2cn/crypto */
 
-import { describe, expect, test } from "vitest";
+import { expect, test } from "vitest";
 
 import {
   generateKeypair,

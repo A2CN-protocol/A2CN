@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://a2cn.dev/schemas/mandate-status-receipt/0.3",
+  "title": "A2CN Mandate Status Receipt",
+  "description": "A principal-signed, short-lived current authority snapshot used by the Section 5.3.1 revocable mandate extension.",
+  "type": "object",
+  "required": [
+    "artifact_type",
+    "mandate_id",
+    "principal_did",
+    "agent_id",
+    "agent_did",
+    "revision",
+    "status",
+    "challenge",
+    "current_mandate",
+    "issued_at",
+    "expires_at",
+    "verification_method",
+    "signature"
+  ],
+  "properties": {
+    "artifact_type": { "type": "string", "const": "MandateStatusReceipt" },
+    "mandate_id": { "type": "string", "minLength": 1 },
+    "principal_did": { "type": "string", "pattern": "^did:" },
+    "agent_id": { "type": "string", "minLength": 1 },
+    "agent_did": { "type": "string", "pattern": "^did:" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "status": { "type": "string", "enum": ["active", "revoked"] },
+    "challenge": { "type": "string", "minLength": 16 },
+    "current_mandate": {
+      "type": "object",
+      "required": [
+        "mandate_id",
+        "principal_did",
+        "agent_id",
+        "agent_did",
+        "authorized_deal_types",
+        "max_commitment_value",
+        "max_commitment_currency",
+        "valid_until"
+      ],
+      "properties": {
+        "mandate_id": { "type": "string", "minLength": 1 },
+        "principal_did": { "type": "string", "pattern": "^did:" },
+        "agent_id": { "type": "string", "minLength": 1 },
+        "agent_did": { "type": "string", "pattern": "^did:" },
+        "authorized_deal_types": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "max_commitment_value": { "type": "integer", "minimum": 0 },
+        "max_commitment_currency": { "type": "string", "minLength": 1 },
+        "valid_until": { "type": "string", "format": "date-time" }
+      },
+      "additionalProperties": true
+    },
+    "issued_at": { "type": "string", "format": "date-time" },
+    "expires_at": { "type": "string", "format": "date-time" },
+    "commitment_lease": {
+      "type": "object",
+      "required": ["lease_id", "session_id", "offer_hash", "expires_at"],
+      "properties": {
+        "lease_id": { "type": "string", "minLength": 1 },
+        "session_id": { "type": "string", "minLength": 1 },
+        "offer_hash": { "type": "string", "minLength": 1 },
+        "expires_at": { "type": "string", "format": "date-time" }
+      },
+      "additionalProperties": false
+    },
+    "verification_method": { "type": "string", "pattern": "^did:.+#.+" },
+    "signature": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Attached JWS Compact Serialization over base64url(ASCII(hash_object(receipt without this member)))."
+    }
+  },
+  "additionalProperties": false
+}

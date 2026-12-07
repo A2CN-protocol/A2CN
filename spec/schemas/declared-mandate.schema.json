@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://a2cn.dev/schemas/declared-mandate/0.3",
+  "title": "A2CN Declared Mandate",
+  "description": "A declared mandate whose current authority is independently verifiable under Section 5.3.1.",
+  "type": "object",
+  "required": [
+    "mandate_type",
+    "mandate_id",
+    "authority_status_endpoint",
+    "agent_id",
+    "agent_did",
+    "principal_did",
+    "authorized_deal_types",
+    "max_commitment_value",
+    "max_commitment_currency",
+    "valid_until"
+  ],
+  "properties": {
+    "mandate_type": { "type": "string", "const": "declared" },
+    "mandate_id": { "type": "string", "minLength": 1 },
+    "authority_status_endpoint": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https://"
+    },
+    "agent_id": { "type": "string", "minLength": 1 },
+    "agent_did": { "type": "string", "pattern": "^did:" },
+    "principal_organization": { "type": "string" },
+    "principal_did": { "type": "string", "pattern": "^did:" },
+    "authorized_deal_types": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "max_commitment_value": { "type": "integer", "minimum": 0 },
+    "max_commitment_currency": { "type": "string", "minLength": 1 },
+    "valid_from": { "type": "string", "format": "date-time" },
+    "valid_until": { "type": "string", "format": "date-time" },
+    "scope_description": { "type": "string" },
+    "requires_human_approval_above": { "type": "integer", "minimum": 0 },
+    "approval_operator_dids": { "type": "array", "items": { "type": "string", "pattern": "^did:" } },
+    "trusted_approver_dids": { "type": "array", "items": { "type": "string", "pattern": "^did:" } },
+    "human_approver_dids": { "type": "array", "items": { "type": "string", "pattern": "^did:" } }
+  },
+  "dependentRequired": {
+    "authority_status_endpoint": ["mandate_id"]
+  },
+  "additionalProperties": true
+}

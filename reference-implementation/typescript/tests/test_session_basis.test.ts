@@ -1,3 +1,4 @@
+import { SyntheticAuthoritySessionManager as SessionManager, SyntheticAuthorityClient as A2CNClient } from "./support/synthetic-authority.js";
 /**
  * Tests for session_params.basis: carried, enum-checked, fixed at initiation, and
  * restated in every offer's terms.basis.
@@ -13,16 +14,10 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { expect, test } from "vitest";
 
-import { A2CNClient } from "../src/a2cn/client.js";
+
 import { generateKeypair, hashObject, publicKeyToJwk, signJws } from "../src/a2cn/crypto.js";
 import { SessionParams, TermsObject, type Dict } from "../src/a2cn/messages.js";
-import {
-  A2CNError,
-  SESSION_BASES,
-  Session,
-  SessionManager,
-  SessionState,
-} from "../src/a2cn/session.js";
+import { A2CNError, SESSION_BASES, Session, SessionState } from "../src/a2cn/session.js";
 import {
   INITIATOR_DID,
   RESPONDER_DID,

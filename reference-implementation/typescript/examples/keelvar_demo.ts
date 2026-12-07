@@ -25,6 +25,7 @@ import { createHmac, randomUUID } from "node:crypto";
 
 import { KeelvarEventParser } from "../src/adapters/keelvar_adapter.js";
 import { A2CNClient } from "../src/a2cn/client.js";
+import { installDemoAuthority } from "./demo_authority.js";
 import { createJwt, generateKeypair, hashObject, publicKeyToJwk, signJws } from "../src/a2cn/crypto.js";
 import { signedActHash, type Dict } from "../src/a2cn/messages.js";
 import { generateTransactionRecord } from "../src/a2cn/record.js";
@@ -99,7 +100,7 @@ async function main(): Promise<void> {
   // 1. Configure TechSupply (supplier) as the A2CN responder
   // -----------------------------------------------------------------------
   const serverCtx = createServerContext();
-  const { privateKey: supplierPriv } = generateKeypair();
+  const { privateKey: supplierPriv, publicKey: supplierPub } = generateKeypair();
   const { privateKey: buyerPriv, publicKey: buyerPub } = generateKeypair();
 
   serverCtx.configureResponder({
@@ -112,7 +113,10 @@ async function main(): Promise<void> {
     },
     mandate: {
       mandate_type: "declared",
+      mandate_id: "demo-supplier-grant",
+      authority_status_endpoint: "https://authority.example/demo/supplier",
       agent_id: "supply-agent-ts-001",
+      agent_did: SUPPLIER_DID,
       principal_organization: "TechSupply Inc",
       principal_did: `${SUPPLIER_DID}:principal`,
       authorized_deal_types: ["goods_procurement"],
@@ -215,7 +219,10 @@ async function main(): Promise<void> {
   };
   const buyerMandate = {
     mandate_type: "declared",
+    mandate_id: "demo-buyer-grant",
+    authority_status_endpoint: "https://authority.example/demo/buyer",
     agent_id: "procurement-agent-ab-001",
+    agent_did: BUYER_DID,
     principal_organization: "AcmeBuyer Corp",
     principal_did: `${BUYER_DID}:principal`,
     authorized_deal_types: ["goods_procurement"],
@@ -225,10 +232,13 @@ async function main(): Promise<void> {
     valid_until: "2026-12-31T00:00:00Z",
   };
 
+  const demoAuthority = installDemoAuthority(serverCtx, buyerMandate, serverCtx.responderConfig.mandate as Dict,
+    { privateKey: buyerPriv, publicKey: buyerPub }, { privateKey: supplierPriv, publicKey: supplierPub });
   const client = new A2CNClient({
     agentInfo: buyerAgentInfo,
     privateKey: buyerPriv,
     mandate: buyerMandate,
+    authorityStatusProvider: demoAuthority.buyerStatus,
     fetchFn: fetch,
     authTokenFactory: () =>
       createJwt(BUYER_DID, SUPPLIER_DID, buyerPriv, { kid: `${BUYER_DID}#key-1`, expSeconds: 300 }),
@@ -322,7 +332,7 @@ async function main(): Promise<void> {
     protocol_act_hash: pahR2,
     protocol_act_signature: pasR2,
   };
-  serverCtx.manager.processMessage(sessionObj, coR2);
+  serverCtx.manager.processMessage(sessionObj, coR2, demoAuthority.statuses(sessionObj, coR2));
   client.processIncoming(sessionId, coR2);
   log("Round 2 → Supplier counters $23,000 (net-45, delivery 10 days)", coR2);
   console.log(
@@ -390,7 +400,7 @@ async function main(): Promise<void> {
     supplierPriv,
     `${SUPPLIER_DID}#key-1`,
   );
-  serverCtx.manager.processMessage(sessionObj, supplierAcceptance);
+  serverCtx.manager.processMessage(sessionObj, supplierAcceptance, demoAuthority.statuses(sessionObj, supplierAcceptance));
   client.processIncoming(sessionId, supplierAcceptance);
   log("Round 4 → Supplier accepts $21,500 — session COMPLETED", supplierAcceptance);
   console.log(

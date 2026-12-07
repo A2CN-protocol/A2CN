@@ -1,3 +1,4 @@
+import { SyntheticAuthoritySessionManager as SessionManager, SyntheticAuthorityClient as A2CNClient } from "./support/synthetic-authority.js";
 /**
  * The wire version a session is negotiated at (Section 12.1.7).
  *
@@ -22,7 +23,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 
-import { A2CNClient } from "../src/a2cn/client.js";
+
 import { generateKeypair } from "../src/a2cn/crypto.js";
 import {
   ESTABLISHMENT_WIRE_VERSIONS,
@@ -30,7 +31,7 @@ import {
   SUPPORTED_WIRE_VERSIONS,
   type Dict,
 } from "../src/a2cn/messages.js";
-import { A2CNError, SessionManager, checkSessionVersions } from "../src/a2cn/session.js";
+import { A2CNError, checkSessionVersions } from "../src/a2cn/session.js";
 import { REPO_ROOT } from "./support/paths.js";
 
 const VECTOR = JSON.parse(

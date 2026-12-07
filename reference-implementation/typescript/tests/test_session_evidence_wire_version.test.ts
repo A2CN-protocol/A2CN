@@ -1,3 +1,4 @@
+import { SyntheticAuthoritySessionManager as SessionManager } from "./support/synthetic-authority.js";
 /**
  * The wire version a recorded act is rebuilt under (Section 7.3.1).
  *
@@ -43,7 +44,7 @@ import {
   signedActHash,
   type Dict,
 } from "../src/a2cn/messages.js";
-import { A2CNError, Session, SessionManager } from "../src/a2cn/session.js";
+import { A2CNError, Session } from "../src/a2cn/session.js";
 import { makeDidDocument } from "./conftest.js";
 import { REPO_ROOT } from "./support/paths.js";
 

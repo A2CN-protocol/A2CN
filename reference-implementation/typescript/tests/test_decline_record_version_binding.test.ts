@@ -1,3 +1,4 @@
+import { SyntheticAuthoritySessionManager as SessionManager } from "./support/synthetic-authority.js";
 /**
  * Decline vocabulary binds to record_version "0.4", and a signed decline buys no level.
  *
@@ -49,7 +50,7 @@ import {
   signedActHash,
   type Dict,
 } from "../src/a2cn/messages.js";
-import { Session, SessionManager, SessionState } from "../src/a2cn/session.js";
+import { Session, SessionState } from "../src/a2cn/session.js";
 import { INITIATOR_DID, RESPONDER_DID, makeDidDocument } from "./conftest.js";
 
 const { privateKey: INITIATOR_PRIVATE_KEY, publicKey: INITIATOR_PUBLIC_KEY } = generateKeypair();

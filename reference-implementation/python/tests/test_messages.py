@@ -1,18 +1,12 @@
 """Tests for a2cn.messages — wire format serialization."""
 
-import pytest
 from a2cn.messages import (
     SessionParams,
     AgentInfo,
     DeclaredMandate,
     TermsObject,
-    SessionInit,
-    SessionAck,
-    SessionReject,
     Offer,
     Acceptance,
-    Rejection,
-    Withdrawal,
 )
 
 

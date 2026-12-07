@@ -1,3 +1,4 @@
+import { SyntheticAuthoritySessionManager as SessionManager } from "./support/synthetic-authority.js";
 /**
  * A decline's signature is required and verified like any other act's.
  *
@@ -35,7 +36,7 @@ import {
   verifySessionEvidenceRecord,
 } from "../src/a2cn/evidence.js";
 import { PROTOCOL_ACT_VERSION, signedActHash, type Dict } from "../src/a2cn/messages.js";
-import { A2CNError, Session, SessionManager, SessionState } from "../src/a2cn/session.js";
+import { A2CNError, Session, SessionState } from "../src/a2cn/session.js";
 import { INITIATOR_DID, RESPONDER_DID, makeDidDocument } from "./conftest.js";
 
 const { privateKey: INITIATOR_PRIVATE_KEY, publicKey: INITIATOR_PUBLIC_KEY } = generateKeypair();

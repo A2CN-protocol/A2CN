@@ -1,3 +1,4 @@
+import { SyntheticAuthoritySessionManager as SessionManager } from "./support/synthetic-authority.js";
 /**
  * Section 4.2: a DID document is used only for the DID its id names.
  *
@@ -35,7 +36,7 @@ import {
   isDid,
   verifyTransactionRecordReason,
 } from "../src/a2cn/record.js";
-import { SessionManager } from "../src/a2cn/session.js";
+
 import { A2CNError } from "../src/a2cn/errors.js";
 import {
   INITIATOR_DID,

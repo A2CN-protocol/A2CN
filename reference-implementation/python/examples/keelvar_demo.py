@@ -146,12 +146,14 @@ async def main() -> None:
     from a2cn.messages import signed_act_hash
     from a2cn.record import generate_transaction_record
     from a2cn.session import _now as session_now
+    from demo_authority import DemoAuthority
 
     # -----------------------------------------------------------------------
     # 1. Configure TechSupply (supplier) as the A2CN responder
     # -----------------------------------------------------------------------
-    supplier_priv, _ = generate_keypair()
+    supplier_priv, supplier_pub = generate_keypair()
     buyer_priv, buyer_pub = generate_keypair()
+    demo_authority = DemoAuthority(server_module, (buyer_priv, buyer_pub), (supplier_priv, supplier_pub))
 
     configure_responder({
         "agent_info": {
@@ -163,7 +165,10 @@ async def main() -> None:
         },
         "mandate": {
             "mandate_type": "declared",
+            "mandate_id": "demo-supplier-grant",
+            "authority_status_endpoint": "https://authority.example/demo/supplier",
             "agent_id": "supply-agent-ts-001",
+            "agent_did": SUPPLIER_DID,
             "principal_organization": "TechSupply Inc",
             "principal_did": f"{SUPPLIER_DID}:principal",
             "authorized_deal_types": ["goods_procurement"],
@@ -277,7 +282,10 @@ async def main() -> None:
     }
     buyer_mandate = {
         "mandate_type": "declared",
+        "mandate_id": "demo-buyer-grant",
+        "authority_status_endpoint": "https://authority.example/demo/buyer",
         "agent_id": "procurement-agent-ab-001",
+        "agent_did": BUYER_DID,
         "principal_organization": "AcmeBuyer Corp",
         "principal_did": f"{BUYER_DID}:principal",
         "authorized_deal_types": ["goods_procurement"],
@@ -287,12 +295,13 @@ async def main() -> None:
         "valid_until": "2026-12-31T00:00:00Z",
     }
 
-    async with httpx.AsyncClient(auth=_BuyerAuth()) as http:
+    async with demo_authority.bind(), httpx.AsyncClient(auth=_BuyerAuth()) as http:
         client = A2CNClient(
             agent_info=buyer_agent_info,
             private_key=buyer_priv,
             mandate=buyer_mandate,
             http_client=http,
+            authority_status_provider=demo_authority.buyer_status,
         )
 
         session_params = {
@@ -391,7 +400,7 @@ async def main() -> None:
             "protocol_act_hash": pah_r2,
             "protocol_act_signature": pas_r2,
         }
-        manager.process_message(session_obj, co_r2)
+        manager.process_message(session_obj, co_r2, authority_statuses=await demo_authority.statuses(session_obj, co_r2))
         client.process_incoming(session_id, co_r2)
         _log(
             "Round 2 → Supplier counters $23,000 (net-45, delivery 10 days)",
@@ -463,7 +472,7 @@ async def main() -> None:
             supplier_priv,
             kid=f"{SUPPLIER_DID}#key-1",
         )
-        manager.process_message(session_obj, supplier_acceptance)
+        manager.process_message(session_obj, supplier_acceptance, authority_statuses=await demo_authority.statuses(session_obj, supplier_acceptance))
         client.process_incoming(session_id, supplier_acceptance)
         _log(
             "Round 4 → Supplier accepts $21,500 — session COMPLETED",
@@ -484,7 +493,7 @@ async def main() -> None:
             f"  client: {client_record['record_hash']}"
         )
         print(f"✓ record_hash: {server_record['record_hash'][:32]}...")
-        print(f"✓ Buyer record_hash == Supplier record_hash")
+        print("✓ Buyer record_hash == Supplier record_hash")
 
         # -----------------------------------------------------------------------
         # 6. Translate agreed terms back to Keelvar bid response
@@ -515,7 +524,7 @@ async def main() -> None:
         print("  POST https://my.keelvar.app/api/sourcing-events/bid-responses")
         print("  Authorization: Bearer {KEELVAR_API_KEY}")
         print()
-        print(f"✓ Keelvar Path B integration demo complete")
+        print("✓ Keelvar Path B integration demo complete")
 
 
 if __name__ == "__main__":

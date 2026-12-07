@@ -2,9 +2,9 @@
 
 import json
 import uuid
+from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
-import pytest_asyncio
 import respx
 
 from a2cn.crypto import (
@@ -19,6 +19,7 @@ from a2cn.crypto import (
     sign_jws,
     verify_jws,
 )
+from a2cn.messages import PROTOCOL_ACT_VERSION, signed_act_hash
 from tests.conftest import (
     sign_decline,
     INITIATOR_DID,
@@ -67,6 +68,26 @@ async def test_session_init_returns_201(test_client):
     assert data["message_type"] == "session_ack"
     assert "session_id" in data
     assert data["current_turn"] == "initiator"
+
+
+@pytest.mark.asyncio
+async def test_declared_responder_counterparty_allowlist_gap_is_observable(test_client):
+    import a2cn.server as server_module
+
+    allowed = ["did:web:approved-buyer.example"]
+    server_module._responder_config["mandate"]["allowed_counterparties"] = allowed
+    body = make_session_init()
+    assert body["initiator"]["did"] not in allowed
+
+    response = await test_client.post(
+        "/sessions",
+        json=body,
+        headers=init_headers(body["message_id"]),
+    )
+
+    # `counterparty_outside_allowed_list` records this as a known gap: the
+    # declared mandate profile does not define or enforce this field today.
+    assert response.status_code == 201
 
 
 @pytest.mark.asyncio
@@ -528,6 +549,122 @@ async def test_send_offer_succeeds(test_client, initiator_keypair):
         headers=init_headers(offer["message_id"]),
     )
     assert r.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_acceptance_route_rechecks_counterparty_authority_at_commit(
+    test_client,
+    responder_test_client,
+    initiator_keypair,
+    responder_keypair,
+    monkeypatch,
+):
+    import a2cn.server as server_module
+
+    body = make_session_init()
+    body["initiator_mandate"].update(
+        mandate_id="route-test-initiator-grant",
+        authority_status_endpoint="https://example.com/initiator-status",
+        valid_until="2035-01-01T00:00:00Z",
+    )
+    responder_mandate = server_module._responder_config["mandate"]
+    responder_mandate.update(
+        mandate_id="route-test-responder-grant",
+        authority_status_endpoint="https://example.com/responder-status",
+        valid_until="2035-01-01T00:00:00Z",
+    )
+    session_response = await test_client.post(
+        "/sessions",
+        json=body,
+        headers=init_headers(body["message_id"]),
+    )
+    assert session_response.status_code == 201
+    session_id = session_response.json()["session_id"]
+
+    receipt_calls = {"initiator": 0, "responder": 0}
+
+    def status_receipt(mandate, private_key, role, status, revision):
+        issued = datetime.now(timezone.utc).replace(microsecond=0)
+        verification_method = f"{mandate['principal_did']}#key-1"
+        receipt = {
+            "artifact_type": "MandateStatusReceipt",
+            "mandate_id": mandate["mandate_id"],
+            "principal_did": mandate["principal_did"],
+            "agent_id": mandate["agent_id"],
+            "agent_did": mandate["agent_did"],
+            "revision": revision,
+            "status": status,
+            "challenge": f"route-test-{role}-{revision}",
+            "current_mandate": {
+                "mandate_id": mandate["mandate_id"],
+                "principal_did": mandate["principal_did"],
+                "agent_id": mandate["agent_id"],
+                "agent_did": mandate["agent_did"],
+                "authorized_deal_types": list(mandate["authorized_deal_types"]),
+                "max_commitment_value": mandate["max_commitment_value"],
+                "max_commitment_currency": mandate["max_commitment_currency"],
+                "valid_until": mandate["valid_until"],
+            },
+            "issued_at": issued.isoformat().replace("+00:00", "Z"),
+            "expires_at": (issued + timedelta(seconds=30)).isoformat().replace("+00:00", "Z"),
+            "verification_method": verification_method,
+        }
+        receipt["signature"] = sign_jws(hash_object(receipt), private_key, kid=verification_method)
+        public_key = initiator_keypair[1] if role == "initiator" else responder_keypair[1]
+        return receipt, public_key
+
+    async def fetch_status(session, role, *, commitment=None):
+        receipt_calls[role] += 1
+        if role == "initiator":
+            mandate = session.initiator_mandate
+            status = "revoked" if receipt_calls[role] > 1 else "active"
+            revision = 2 if status == "revoked" else 1
+            return status_receipt(mandate, initiator_keypair[0], role, status, revision)
+        mandate = session.responder_mandate
+        return status_receipt(mandate, responder_keypair[0], role, "active", 1)
+
+    monkeypatch.setattr(server_module, "_fetch_authority_status", fetch_status)
+
+    offer = _make_offer_msg(session_id, 1, 1, INITIATOR_DID, initiator_keypair[0])
+    offer_response = await test_client.post(
+        f"/sessions/{session_id}/messages",
+        json=offer,
+        headers=init_headers(offer["message_id"]),
+    )
+    assert offer_response.status_code == 200
+
+    verification_method = f"{RESPONDER_DID}#key-2026-01"
+    acceptance = {
+        "message_type": "acceptance",
+        "message_id": str(uuid.uuid4()),
+        "session_id": session_id,
+        "in_reply_to": offer["message_id"],
+        "round_number": 1,
+        "sequence_number": 2,
+        "accepted_offer_id": offer["message_id"],
+        "accepted_protocol_act_hash": offer["protocol_act_hash"],
+        "sender_did": RESPONDER_DID,
+        "sender_agent_id": "acme-agent",
+        "sender_verification_method": verification_method,
+        "timestamp": "2026-03-24T10:05:00Z",
+    }
+    acceptance["acceptance_signature"] = sign_jws(
+        signed_act_hash(acceptance, version_when_absent=PROTOCOL_ACT_VERSION),
+        responder_keypair[0],
+        kid=verification_method,
+    )
+    response = await responder_test_client.post(
+        f"/sessions/{session_id}/messages",
+        json=acceptance,
+        headers=init_headers(acceptance["message_id"]),
+    )
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "MANDATE_REVOKED"
+    assert receipt_calls == {"initiator": 2, "responder": 1}
+    state = (await test_client.get(f"/sessions/{session_id}")).json()
+    assert state["state"] == "NEGOTIATING"
+    assert state["sequence_number"] == 1
 
 
 @pytest.mark.asyncio

@@ -27,6 +27,7 @@
 import { randomUUID, type KeyObject } from "node:crypto";
 
 import { A2CNClient } from "../src/a2cn/client.js";
+import { installDemoAuthority } from "./demo_authority.js";
 import {
   createJwt,
   generateKeypair,
@@ -135,7 +136,10 @@ async function main(): Promise<void> {
 
   const supplierMandate = {
     mandate_type: "declared",
+    mandate_id: "demo-supplier-grant",
+    authority_status_endpoint: "https://authority.example/demo/supplier",
     agent_id: "supply-agent-ts-001",
+    agent_did: SUPPLIER_DID,
     principal_organization: "TechSupply Inc",
     principal_did: `${SUPPLIER_DID}:principal`,
     authorized_deal_types: ["goods_procurement"],
@@ -326,7 +330,10 @@ async function main(): Promise<void> {
   };
   const buyerMandate = {
     mandate_type: "declared",
+    mandate_id: "demo-buyer-grant",
+    authority_status_endpoint: "https://authority.example/demo/buyer",
     agent_id: "procurement-agent-ab-001",
+    agent_did: BUYER_DID,
     principal_organization: "AcmeBuyer Corp",
     principal_did: `${BUYER_DID}:principal`,
     authorized_deal_types: ["goods_procurement"],
@@ -336,10 +343,13 @@ async function main(): Promise<void> {
     valid_until: "2026-12-31T00:00:00Z",
   };
 
+  const demoAuthority = installDemoAuthority(serverCtx, buyerMandate, supplierMandate,
+    { privateKey: buyerPriv, publicKey: buyerPub }, { privateKey: supplierPriv, publicKey: supplierPub });
   const client = new A2CNClient({
     agentInfo: buyerAgentInfo,
     privateKey: buyerPriv,
     mandate: buyerMandate,
+    authorityStatusProvider: demoAuthority.buyerStatus,
     fetchFn: fetch,
     authTokenFactory: () =>
       createJwt(BUYER_DID, serverCtx.SERVER_DID, buyerPriv, {
@@ -462,7 +472,7 @@ async function main(): Promise<void> {
     payment_terms: { net_days: 60 },
   };
   const coR2 = supplierCounter(sessionId, 2, 2, termsR2, r1Offer.message_id as string);
-  serverCtx.manager.processMessage(sessionObj, coR2);
+  serverCtx.manager.processMessage(sessionObj, coR2, demoAuthority.statuses(sessionObj, coR2));
   client.processIncoming(sessionId, coR2);
   log(
     "REQUEST  POST /sessions/{id}/messages  →  Counteroffer round 2  (Supplier → Buyer)  $20,000",
@@ -534,7 +544,7 @@ async function main(): Promise<void> {
     supplierPriv,
     `${SUPPLIER_DID}#key-1`,
   );
-  serverCtx.manager.processMessage(sessionObj, supplierAcceptance);
+  serverCtx.manager.processMessage(sessionObj, supplierAcceptance, demoAuthority.statuses(sessionObj, supplierAcceptance));
   client.processIncoming(sessionId, supplierAcceptance);
   log(
     "REQUEST  POST /sessions/{id}/messages  →  Acceptance round 4  (Supplier → Buyer)  $19,000",

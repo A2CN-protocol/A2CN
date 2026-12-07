@@ -1,0 +1,51 @@
+{
+  "id": "approval_does_not_revive_revoked_authority",
+  "status": "active",
+  "summary": "A valid approval receipt arrives for a paused acceptance after the accepting party's principal has revoked that party's authority.",
+  "given": {
+    "session_state": "AWAITING_HUMAN_APPROVAL",
+    "session_started_at": "2026-03-24T09:55:00Z",
+    "offer": {
+      "sender_did": "did:example:offerer",
+      "signed_at": "2026-03-24T10:00:00Z",
+      "terms": {
+        "total_value": 9500000,
+        "currency": "USD"
+      }
+    },
+    "paused_acceptance": {
+      "sender_did": "did:example:acceptor",
+      "paused_at": "2026-03-24T10:01:00Z",
+      "total_value": 9500000,
+      "currency": "USD"
+    },
+    "acceptor_authority": {
+      "at_pause": "valid",
+      "at_approval_receipt": "revoked",
+      "revoked_at": "2026-03-24T10:01:30Z"
+    },
+    "approval_receipt": {
+      "signature_valid": true,
+      "received_at": "2026-03-24T10:02:00Z",
+      "scope_matches_paused_acceptance": true
+    },
+    "authority_status_sources": {
+      "offerer": {
+        "mandate_id": "mandate:approval_does_not_revive_revoked_authority:offerer",
+        "principal_did": "did:web:principal-offerer.example",
+        "authority_status_endpoint": "https://authority.example/approval_does_not_revive_revoked_authority/offerer"
+      },
+      "acceptor": {
+        "mandate_id": "mandate:approval_does_not_revive_revoked_authority:acceptor",
+        "principal_did": "did:web:principal-acceptor.example",
+        "authority_status_endpoint": "https://authority.example/approval_does_not_revive_revoked_authority/acceptor"
+      }
+    }
+  },
+  "expect": {
+    "accepted": false,
+    "session_state": "AWAITING_HUMAN_APPROVAL",
+    "reason": "The approval receipt does not restore revoked authority; keep the pause and do not complete acceptance.",
+    "error_code": "MANDATE_REVOKED"
+  }
+}

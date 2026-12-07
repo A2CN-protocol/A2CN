@@ -24,7 +24,8 @@ import a2cn.evidence as evidence
 from a2cn.crypto import canonicalize, hash_bytes, hash_object, private_key_from_jwk, sign_jws
 from a2cn.evidence import generate_session_evidence_record, verify_session_evidence_record
 from a2cn.record import FINAL_OFFER_ACT_FIELDS, generate_transaction_record
-from a2cn.session import Session, SessionManager, SessionState
+from a2cn.session import Session, SessionState
+from tests.synthetic_authority import SyntheticAuthoritySessionManager as SessionManager
 
 REPO_ROOT = Path(__file__).parents[3]
 SCHEMAS = REPO_ROOT / "spec" / "schemas"

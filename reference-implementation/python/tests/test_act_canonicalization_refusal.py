@@ -18,10 +18,10 @@ import pytest
 
 from a2cn.acts import ACT_REASON_NOT_RECOMPUTABLE, verify_signed_act_reason
 from a2cn.errors import A2CNError
-from a2cn.session import SessionManager
 from a2cn.verify import EXIT_REFUSED, run
 from tests.conftest import INITIATOR_DID
 from tests.test_server import _create_session, _make_offer_msg, init_headers
+from tests.synthetic_authority import SyntheticAuthoritySessionManager as SessionManager
 
 BASIS = json.loads(
     (Path(__file__).parents[3] / "spec" / "test-vectors" / "transaction-record-basis.json").read_text()

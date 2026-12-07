@@ -7,18 +7,18 @@ These tests must pass against any conformant implementation.
 
 import uuid
 import pytest
-import pytest_asyncio
 
 from a2cn.crypto import generate_keypair, hash_object, sign_jws, create_jwt
 from a2cn.messages import PROTOCOL_ACT_VERSION, signed_act_hash
 from a2cn.record import generate_transaction_record
-from a2cn.session import SessionManager, SessionState, A2CNError
+from a2cn.session import SessionState
 from tests.conftest import (
     sign_decline,
     make_session_init, INITIATOR_DID, RESPONDER_DID, SERVER_DID,
     make_did_document
 )
 from a2cn.crypto import public_key_to_jwk
+from tests.synthetic_authority import SyntheticAuthoritySessionManager as SessionManager
 
 HEADERS_CT = {"Content-Type": "application/a2cn+json"}
 

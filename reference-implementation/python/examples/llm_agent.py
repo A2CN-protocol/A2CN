@@ -160,8 +160,7 @@ def get_validated_decision(
     Retries up to max_retries times on parse error or validation failure.
     Returns None if all attempts fail (caller must handle gracefully — property 3).
     """
-    last_error: str | None = None
-    for attempt in range(max_retries + 1):
+    for _attempt in range(max_retries + 1):
         try:
             raw = llm.decide(
                 skill=skill, offer_terms=offer_terms, my_history=my_history
@@ -176,10 +175,8 @@ def get_validated_decision(
             errors = validate_llm_decision(decision, skill)
             if not errors:
                 return decision
-            last_error = f"Validation errors on attempt {attempt + 1}: {errors}"
-
-        except (json.JSONDecodeError, TypeError) as exc:
-            last_error = f"Parse error on attempt {attempt + 1}: {exc}"
+        except (json.JSONDecodeError, TypeError):
+            continue
 
     # All retries exhausted — caller decides what to do (property 3)
     return None
@@ -571,6 +568,8 @@ async def run_bilateral_negotiation(
     import httpx
     from a2cn.crypto import generate_keypair, public_key_to_jwk, create_jwt as _create_jwt
     from a2cn.client import A2CNClient
+    from contextlib import asynccontextmanager
+    from demo_authority import demo_status
 
     BUYER_DID = "did:web:techcorp.example"
     SELLER_DID = "did:web:acme.example"
@@ -590,9 +589,12 @@ async def run_bilateral_negotiation(
     }
     seller_mandate = {
         "mandate_type": "declared",
+        "mandate_id": "demo-seller-grant",
+        "authority_status_endpoint": "https://authority.example/demo/seller",
         "agent_id": "seller-llm-agent-001",
+        "agent_did": SELLER_DID,
         "principal_organization": "Acme Seller Inc",
-        "principal_did": f"{SELLER_DID}:principal",
+        "principal_did": SELLER_DID,
         "authorized_deal_types": [seller_skill.deal_type],
         "max_commitment_value": 20_000_000,
         "max_commitment_currency": "USD",
@@ -648,9 +650,12 @@ async def run_bilateral_negotiation(
     }
     buyer_mandate = {
         "mandate_type": "declared",
+        "mandate_id": "demo-buyer-grant",
+        "authority_status_endpoint": "https://authority.example/demo/buyer",
         "agent_id": "buyer-llm-agent-001",
+        "agent_did": BUYER_DID,
         "principal_organization": "TechCorp Buyer LLC",
-        "principal_did": f"{BUYER_DID}:principal",
+        "principal_did": BUYER_DID,
         "authorized_deal_types": [buyer_skill.deal_type],
         "max_commitment_value": 20_000_000,
         "max_commitment_currency": "USD",
@@ -658,9 +663,28 @@ async def run_bilateral_negotiation(
         "valid_until": "2026-12-31T00:00:00Z",
     }
 
+    # The demo's principals keep immutable grants for this run. Production
+    # principals need durable lease/revocation serialization instead.
+    async def status_for_role(session, role, *, commitment=None):
+        mandate = session.initiator_mandate if role == "initiator" else session.responder_mandate
+        private, public = (buyer_priv, _buyer_pub) if role == "initiator" else (seller_priv, _seller_pub)
+        return demo_status(mandate, private, public, "demo-challenge", commitment)
+
+    async def buyer_status(mandate, challenge):
+        return demo_status(mandate, buyer_priv, _buyer_pub, challenge)
+
+    @asynccontextmanager
+    async def demo_authority_source():
+        old_fetch = server_module._fetch_authority_status
+        server_module._fetch_authority_status = status_for_role
+        try:
+            yield
+        finally:
+            server_module._fetch_authority_status = old_fetch
+
     # In-process transport — no port binding required
     transport = httpx.ASGITransport(app=server_module.app)
-    async with httpx.AsyncClient(
+    async with demo_authority_source(), httpx.AsyncClient(
         transport=transport, base_url=ENDPOINT, auth=_DemoBearerAuth()
     ) as http:
         client = A2CNClient(
@@ -668,6 +692,7 @@ async def run_bilateral_negotiation(
             private_key=buyer_priv,
             mandate=buyer_mandate,
             http_client=http,
+            authority_status_provider=buyer_status,
         )
 
         session_params: dict = {
@@ -806,7 +831,9 @@ async def run_bilateral_negotiation(
                     seller_priv=seller_priv,
                 )
                 session_obj = server_module.manager.get_session(session_id)
-                server_module.manager.process_message(session_obj, acc)
+                commitment = {"session_id": session_id, "offer_hash": acc["accepted_protocol_act_hash"]}
+                statuses = {role: await status_for_role(session_obj, role, commitment=commitment) for role in ("initiator", "responder")}
+                server_module.manager.process_message(session_obj, acc, authority_statuses=statuses)
                 client.process_incoming(session_id, acc)
 
                 val_k = buyer_terms["total_value"] // 100_000
@@ -837,7 +864,7 @@ async def run_bilateral_negotiation(
             )
 
             session_obj = server_module.manager.get_session(session_id)
-            co_resp = server_module.manager.process_message(session_obj, seller_co)
+            co_resp = server_module.manager.process_message(session_obj, seller_co, authority_statuses={"responder": await status_for_role(session_obj, "responder")})
             client.process_incoming(session_id, seller_co)
 
             val_b = buyer_terms["total_value"] // 100_000

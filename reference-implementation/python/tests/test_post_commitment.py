@@ -1026,3 +1026,73 @@ def test_validate_fulfillment_attestation_fails_loudly_without_jsonschema(monkey
     monkeypatch.setitem(sys.modules, "jsonschema", None)
     with pytest.raises(ImportError):
         validate_fulfillment_attestation({})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("endpoint", "message_type"),
+    [
+        ("delivery-notice", "delivery_notice"),
+        ("delivery-acknowledged", "delivery_acknowledged"),
+        ("dispute-notice", "dispute_notice"),
+        ("dispute-resolved", "dispute_resolved"),
+    ],
+)
+async def test_post_commitment_rejects_a_body_bound_to_another_session(test_client, endpoint, message_type):
+    session_id = await _create_session(test_client)
+    body = {"message_type": message_type, "message_id": str(uuid.uuid4()), "session_id": "another-session"}
+    response = await test_client.post(f"/sessions/{session_id}/{endpoint}", json=body, headers=_h(body["message_id"]))
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "SESSION_ID_MISMATCH"
+
+
+@pytest.mark.asyncio
+async def test_acknowledgment_must_reference_the_stored_delivery(test_client, responder_test_client):
+    session_id, record_hash = await _complete_session(test_client, responder_test_client)
+    notice = _delivery_notice_body(session_id, record_hash)
+    response = await test_client.post(f"/sessions/{session_id}/delivery-notice", json=notice, headers=_h(notice["message_id"]))
+    assert response.status_code == 200
+    ack = _delivery_ack_body(session_id, record_hash, "other-notice", accepted=True)
+    response = await test_client.post(f"/sessions/{session_id}/delivery-acknowledged", json=ack, headers=_h(ack["message_id"]))
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "INVALID_REFERENCE"
+
+
+@pytest.mark.asyncio
+async def test_acknowledgment_must_bind_the_agreed_record(test_client, responder_test_client):
+    session_id, record_hash = await _complete_session(test_client, responder_test_client)
+    notice = _delivery_notice_body(session_id, record_hash)
+    response = await test_client.post(f"/sessions/{session_id}/delivery-notice", json=notice, headers=_h(notice["message_id"]))
+    assert response.status_code == 200
+    ack = _delivery_ack_body(session_id, "wrong-record", notice["message_id"], accepted=True)
+    response = await test_client.post(f"/sessions/{session_id}/delivery-acknowledged", json=ack, headers=_h(ack["message_id"]))
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "INVALID_RECORD_HASH"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("endpoint", "message_type"),
+    [
+        ("delivery-notice", "delivery_notice"),
+        ("delivery-acknowledged", "delivery_acknowledged"),
+        ("dispute-notice", "dispute_notice"),
+        ("dispute-resolved", "dispute_resolved"),
+    ],
+)
+async def test_post_commitment_refuses_an_incomplete_terminal_record(test_client, endpoint, message_type):
+    import a2cn.server as server
+
+    session_id = await _create_session(test_client)
+    server.manager.get_session(session_id).state = "COMPLETED"
+    server._session_store.save(session_id, {
+        "delivery_notice": {}, "delivery_notice_message_id": "notice-1",
+        "post_commitment_status": "DISPUTED", "dispute_notice_message_id": "dispute-1",
+    })
+    body = {
+        "message_type": message_type, "message_id": str(uuid.uuid4()), "session_id": session_id,
+        "transaction_record_hash": "hash", "delivery_notice_message_id": "notice-1", "dispute_notice_message_id": "dispute-1",
+    }
+    response = await test_client.post(f"/sessions/{session_id}/{endpoint}", json=body, headers=_h(body["message_id"]))
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "INTERNAL_ERROR"

@@ -1,3 +1,4 @@
+import { SyntheticAuthoritySessionManager as SessionManager } from "./support/synthetic-authority.js";
 /** Tests for transaction record generation and verification. */
 
 import { randomUUID } from "node:crypto";
@@ -5,7 +6,7 @@ import { expect, test } from "vitest";
 
 import { generateKeypair, hashObject, publicKeyToJwk, signJws } from "../src/a2cn/crypto.js";
 import { generateTransactionRecord, verifyTransactionRecord } from "../src/a2cn/record.js";
-import { Session, SessionManager } from "../src/a2cn/session.js";
+import { Session } from "../src/a2cn/session.js";
 import { PROTOCOL_ACT_VERSION, signedActHash, type Dict } from "../src/a2cn/messages.js";
 import { INITIATOR_DID, RESPONDER_DID, makeDidDocument } from "./conftest.js";
 
@@ -231,7 +232,8 @@ test("verify transaction record rejects tampered record hash input", () => {
 });
 
 test("verify transaction record rejects tampered final offer signature", () => {
-  let [record, didDocuments, offerHashes] = completedRecord();
+  const [initialRecord, didDocuments, offerHashes] = completedRecord();
+  let record = initialRecord;
   (record.final_offer as Dict).protocol_act_signature = (record.final_acceptance as Dict)
     .acceptance_signature;
   record = withRecomputedRecordHash(record);
@@ -240,7 +242,8 @@ test("verify transaction record rejects tampered final offer signature", () => {
 });
 
 test("verify transaction record rejects tampered acceptance signature", () => {
-  let [record, didDocuments, offerHashes] = completedRecord();
+  const [initialRecord, didDocuments, offerHashes] = completedRecord();
+  let record = initialRecord;
   (record.final_acceptance as Dict).acceptance_signature = (record.final_offer as Dict)
     .protocol_act_signature;
   record = withRecomputedRecordHash(record);
@@ -249,7 +252,8 @@ test("verify transaction record rejects tampered acceptance signature", () => {
 });
 
 test("verify transaction record rejects acceptance jws with wrong payload", () => {
-  let [record, didDocuments, offerHashes] = completedRecord();
+  const [initialRecord, didDocuments, offerHashes] = completedRecord();
+  let record = initialRecord;
   (record.final_acceptance as Dict).acceptance_signature = signJws(
     "not-the-acceptance-payload",
     RESPONDER_PRIVATE_KEY,
@@ -261,7 +265,8 @@ test("verify transaction record rejects acceptance jws with wrong payload", () =
 });
 
 test("verify transaction record rejects accepted hash mismatch", () => {
-  let [record, didDocuments, offerHashes] = completedRecord();
+  const [initialRecord, didDocuments, offerHashes] = completedRecord();
+  let record = initialRecord;
   (record.final_acceptance as Dict).accepted_protocol_act_hash = "sha256-tampered";
   record = withRecomputedRecordHash(record);
 
@@ -269,7 +274,8 @@ test("verify transaction record rejects accepted hash mismatch", () => {
 });
 
 test("verify transaction record rejects offer chain hash mismatch", () => {
-  let [record, didDocuments, offerHashes] = completedRecord();
+  const [initialRecord, didDocuments, offerHashes] = completedRecord();
+  let record = initialRecord;
   record.offer_chain_hash = "sha256-tampered";
   record = withRecomputedRecordHash(record);
 
@@ -284,7 +290,8 @@ test("verify transaction record accepts multiround offer chain", () => {
 });
 
 test("verify transaction record rejects missing required fields", () => {
-  let [record, didDocuments, offerHashes] = completedRecord();
+  const [initialRecord, didDocuments, offerHashes] = completedRecord();
+  let record = initialRecord;
   delete (record.final_offer as Dict).protocol_act_signature;
   record = withRecomputedRecordHash(record);
 

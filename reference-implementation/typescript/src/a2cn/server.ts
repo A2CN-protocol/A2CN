@@ -72,6 +72,8 @@ import {
 } from "./did.js";
 import { InMemorySessionStore, type SessionStore } from "./session_store.js";
 import { hasOwn, ownGet, setOwn } from "./own.js";
+import type { SigningPublicKey } from "./crypto.js";
+import { AuthorityStatusError, fetchMandateStatusReceipt } from "./authority.js";
 
 export const A2CN_CONTENT_TYPE = "application/a2cn+json";
 
@@ -582,6 +584,35 @@ function installRoutes(ctx: ServerContext): void {
     }
   }
 
+  async function fetchAuthorityStatus(
+    session: Session,
+    role: string,
+    commitment?: { session_id: string; offer_hash: string },
+  ): Promise<{ receipt: Dict; publicKey: SigningPublicKey } | null> {
+    const mandate = role === "initiator" ? session.initiator_mandate : session.responder_mandate;
+    const endpoint = mandate.authority_status_endpoint;
+    if (endpoint === undefined) return null;
+    try {
+      const principalDid = mandate.principal_did;
+      if (typeof principalDid !== "string" || !principalDid) throw new Error("mandate principal_did is missing");
+      // Resolve the principal's status key afresh; act-key binding is separate.
+      return await fetchMandateStatusReceipt(mandate, {
+        allowPrivateHosts: ctx.allowPrivateHosts,
+        fetchFn: ctx.publicFetchFn ?? undefined,
+        commitment,
+      });
+    } catch (exc) {
+      if (exc instanceof AuthorityStatusError) {
+        throw new A2CNError(exc.code, exc.message, exc.httpStatus, { sessionId: session.session_id });
+      }
+      if (exc instanceof A2CNError) throw exc;
+      console.warn(`Could not establish current authority for ${role} in session ${JSON.stringify(session.session_id)}: ${exc}`);
+      throw new A2CNError("AUTHORITY_STATUS_UNAVAILABLE", `Current authority status for ${role} could not be established`, 503, {
+        sessionId: session.session_id,
+      });
+    }
+  }
+
   /**
    * Tier 1 (declared) mandate validation. Returns error string or null.
    *
@@ -589,7 +620,11 @@ function installRoutes(ctx: ServerContext): void {
    * refused rather than accepted unchecked; the discovery document advertises
    * conformance level 1 (declared mandates only) to match.
    */
-  function validateMandate(mandate: Dict, sessionParams: Dict): string | null {
+  function validateMandate(
+    mandate: Dict,
+    sessionParams: Dict,
+    nowMs: number = Date.now(),
+  ): string | null {
     const mandateType = mandate.mandate_type;
     if (mandateType !== "declared" && mandateType !== "did_vc") {
       return `Unknown mandate_type: ${JSON.stringify(mandateType)}`;
@@ -604,12 +639,30 @@ function installRoutes(ctx: ServerContext): void {
     }
 
     if (mandateType === "declared") {
+      const mandateId = mandate.mandate_id;
+      const authorityEndpoint = mandate.authority_status_endpoint;
+      if (mandateId !== undefined) {
+        if (typeof mandateId !== "string" || mandateId.length === 0) return "Invalid mandate_id";
+      }
+      if (authorityEndpoint !== undefined) {
+        if (mandateId === undefined) return "authority_status_endpoint requires mandate_id";
+        if (typeof authorityEndpoint !== "string" || authorityEndpoint.length === 0) return "Invalid authority_status_endpoint";
+        try {
+          const endpointUrl = new URL(authorityEndpoint);
+          if (endpointUrl.protocol !== "https:" || endpointUrl.username || endpointUrl.password || endpointUrl.hash) {
+            return "authority_status_endpoint must be an HTTPS URL without user information or fragment";
+          }
+          checkUrlHost(authorityEndpoint, { allowPrivateHosts: ctx.allowPrivateHosts });
+        } catch {
+          return "Invalid authority_status_endpoint";
+        }
+      }
       const validUntil = (mandate.valid_until as string) ?? "";
       const expiryMs = typeof validUntil === "string" && validUntil ? parseIsoMs(validUntil) : NaN;
-      if (Number.isNaN(expiryMs)) {
+      if (Number.isNaN(expiryMs) || typeof validUntil !== "string" || !/(?:Z|[+-]\d{2}:\d{2})$/i.test(validUntil)) {
         return "Invalid valid_until format";
       }
-      if (expiryMs < Date.now()) {
+      if (expiryMs <= nowMs) {
         return `Mandate expired at ${validUntil}`;
       }
 
@@ -689,6 +742,7 @@ function installRoutes(ctx: ServerContext): void {
       conformance_level: 1,
       deal_types: (cfg.deal_types as string[]) ?? ["saas_renewal"],
       mandate_methods: ["declared"],
+      authority_profile: "principal-status-lease-v1",
       endpoint: (agentInfo.endpoint as string) ?? "",
       agent_id: (agentInfo.agent_id as string) ?? "",
       verification_method: (agentInfo.verification_method as string) ?? "",
@@ -766,14 +820,14 @@ function installRoutes(ctx: ServerContext): void {
 
     // Validate mandate
     const mandate = (body.initiator_mandate as Dict) ?? {};
-    const mandateError = validateMandate(mandate, sessionParams);
+    const mandateError = validateMandate(mandate, sessionParams, manager.currentTime().getTime());
     if (mandateError) {
       return sendError(reply, "MANDATE_INVALID", mandateError, 403, { messageId });
     }
 
     // Build SessionAck
     const sessionId = randomUUID();
-    const nowTs = now();
+    const nowTs = manager.currentTimeIso();
 
     const responderInfo = (cfg.agent_info as Dict) ?? {};
     const responderMandate = (cfg.mandate as Dict) ?? {};
@@ -864,7 +918,39 @@ function installRoutes(ctx: ServerContext): void {
 
     let response: Dict;
     try {
-      response = manager.processMessage(session, body);
+      const messageId = body.message_id;
+      if (typeof messageId === "string" && hasOwn(session._processed_messages, messageId)) {
+        if (![session.initiator_info.did, session.responder_info.did].includes(bodySenderDid) || bodySenderDid !== jwtClaims.iss) {
+          throw new A2CNError("UNAUTHORIZED_SENDER", "Sender is not a party to this session", 403, { sessionId });
+        }
+        return sendA2cn(reply, session._processed_messages[messageId]);
+      }
+      const authorityStatuses: Record<string, { receipt: Dict; publicKey: SigningPublicKey }> = {};
+      if (body.message_type === "offer" || body.message_type === "counteroffer") {
+        const senderDid = body.sender_did;
+        const role =
+          senderDid === session.initiator_info.did
+            ? "initiator"
+            : senderDid === session.responder_info.did
+              ? "responder"
+              : null;
+        if (role) {
+          manager.enforceMandateCurrent(session, role, body);
+          const status = await fetchAuthorityStatus(session, role);
+          if (status) authorityStatuses[role] = status;
+        }
+      } else if (body.message_type === "acceptance") {
+        for (const role of ["initiator", "responder"]) {
+          manager.enforceMandateCurrent(session, role, body);
+        }
+        for (const role of ["initiator", "responder"]) {
+          const status = await fetchAuthorityStatus(session, role, {
+            session_id: sessionId, offer_hash: body.accepted_protocol_act_hash as string,
+          });
+          if (status) authorityStatuses[role] = status;
+        }
+      }
+      response = manager.processMessage(session, body, authorityStatuses);
     } catch (exc) {
       if (exc instanceof A2CNError) {
         return sendError(reply, exc.code, exc.message, exc.httpStatus, {
@@ -946,8 +1032,16 @@ function installRoutes(ctx: ServerContext): void {
       // Every check that needs no key runs first, so a receipt that fails one
       // never causes the approver's DID document to be fetched.
       const approver = manager.checkApprovalReceipt(session, receipt);
+      const authorityStatuses: Record<string, { receipt: Dict; publicKey: SigningPublicKey }> = {};
+      const pending = session._pending_acceptance;
+      const commitment = pending ? { session_id: sessionId, offer_hash: pending.accepted_protocol_act_hash as string } : undefined;
+      for (const role of ["initiator", "responder"]) {
+        const status = await fetchAuthorityStatus(session, role, commitment);
+        if (status) authorityStatuses[role] = status;
+      }
+      manager.validateAuthorityForPendingAcceptance(session, authorityStatuses);
       const didDocument = await resolveApproverDidDocument(approver);
-      response = manager.applyApprovalReceipt(session, receipt, didDocument);
+      response = manager.applyApprovalReceipt(session, receipt, didDocument, authorityStatuses);
     } catch (exc) {
       if (exc instanceof A2CNError) {
         return sendError(reply, exc.code, exc.message, exc.httpStatus, {

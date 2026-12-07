@@ -11,6 +11,60 @@ This is the reference implementation of the [A2CN protocol](../spec/a2cn-spec-v0
 
 This directory holds both reference implementations side by side: [`python/`](python/) and [`typescript/`](typescript/), a full TypeScript port held to the Python one by shared test vectors. Both read the same `spec/` schemas and vectors. This page covers the Python implementation; see [`typescript/MIGRATION.md`](typescript/MIGRATION.md) for the TypeScript one.
 
+## Live authority profile
+
+The reference servers advertise `principal-status-lease-v1`. This is a
+breaking authority extension to the earlier 0.3 declared-mandate behavior:
+both session parties need a `mandate_id`, `agent_did`, and an HTTPS
+`authority_status_endpoint`. The principal signs current status and, for an
+Acceptance, a lease bound to the session and accepted offer. Missing or
+unverifiable evidence fails closed. Legacy peers that do not supply these
+fields cannot complete a negotiation with this profile.
+The discovery field advertises the profile; these clients do not yet negotiate
+it automatically. Its wire-versioning and rollout need to be agreed before a
+release that interoperates with existing 0.3 peers.
+
+The principal's service must durably serialize lease issuance with revocation
+and narrowing, and keep an issued lease effective until it expires. The
+reference servers verify signed leases; they do not provide a production
+principal authority store. The LLM demos use immutable in-process demo grants
+and are not evidence of durable or distributed lease enforcement.
+Real deployments also need bounded clock error and an atomic durable session
+commit; neither a production authority store nor those deployment guarantees
+are supplied by these in-memory reference servers.
+
+For the source MCP servers, configure `A2CN_PRINCIPAL_DID`,
+`A2CN_MANDATE_ID`, and `A2CN_AUTHORITY_STATUS_ENDPOINT` along with the agent
+identity. The endpoint and its principal DID must implement Section 5.3.1.
+
+### Tests, coverage, and lint
+
+The coverage gate includes the authority, client, server, session, and MCP
+production modules in each implementation. Every included file must reach at
+least 95% line coverage; the TypeScript gate also requires 95% statement
+coverage. These checks do not imply 95% branch coverage across those files.
+The HTTP tests use synthetic principal status and DID services, so they do not
+replace a distributed authority-store or clock-synchronization test.
+
+```bash
+cd reference-implementation/python
+uv sync --frozen --all-extras
+uv run --frozen --all-extras ruff check .
+uv run --frozen --all-extras python -m pytest -q --cov --cov-report=term-missing --cov-report=json:.coverage.json
+uv run --frozen --all-extras python scripts/check_authority_coverage.py .coverage.json
+
+cd ../typescript
+npm ci
+npm run lint
+npm run typecheck
+npm run test:coverage
+```
+
+For a Python branch-coverage report, add `--cov-branch` to the pytest command.
+TypeScript reports branch coverage as well as its enforced line and statement
+thresholds. The same gates run in CI, with the Python coverage gate on 3.13 and
+the full test suite also run without instrumentation on 3.11.
+
 ---
 
 ## Quickstart

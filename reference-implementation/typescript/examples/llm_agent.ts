@@ -36,6 +36,7 @@ import { randomUUID, type KeyObject } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 import { A2CNClient } from "../src/a2cn/client.js";
+import { demoStatus } from "./demo_authority.js";
 import {
   createJwt,
   generateKeypair,
@@ -663,7 +664,7 @@ export async function runBilateralNegotiation(options: {
   const ENDPOINT = "http://a2cn-llm-demo";
 
   const { privateKey: buyerPriv, publicKey: buyerPub } = generateKeypair();
-  const { privateKey: sellerPriv } = generateKeypair();
+  const { privateKey: sellerPriv, publicKey: sellerPub } = generateKeypair();
 
   // Configure server (seller / responder side)
   const sellerAgentInfo = {
@@ -675,9 +676,12 @@ export async function runBilateralNegotiation(options: {
   };
   const sellerMandate = {
     mandate_type: "declared",
+    mandate_id: "demo-seller-grant",
+    authority_status_endpoint: "https://authority.example/demo/seller",
     agent_id: "seller-llm-agent-001",
+    agent_did: SELLER_DID,
     principal_organization: "Acme Seller Inc",
-    principal_did: `${SELLER_DID}:principal`,
+    principal_did: SELLER_DID,
     authorized_deal_types: [sellerSkill.deal_type],
     max_commitment_value: 20_000_000,
     max_commitment_currency: "USD",
@@ -709,9 +713,17 @@ export async function runBilateralNegotiation(options: {
       },
     ],
     authentication: [`${BUYER_DID}#key-1`],
+    assertionMethod: [`${BUYER_DID}#key-1`],
   };
   serverCtx.SERVER_DID = DEMO_SERVER_DID;
   serverCtx.registerDidDocument(BUYER_DID, buyerDidDoc);
+  const sellerDidDoc = {
+    id: SELLER_DID,
+    verificationMethod: [{ id: `${SELLER_DID}#key-1`, type: "JsonWebKey2020", controller: SELLER_DID, publicKeyJwk: publicKeyToJwk(sellerPub) }],
+    authentication: [`${SELLER_DID}#key-1`],
+    assertionMethod: [`${SELLER_DID}#key-1`],
+  };
+  serverCtx.registerDidDocument(SELLER_DID, sellerDidDoc);
 
   // Buyer (initiator) config
   const buyerAgentInfo = {
@@ -723,9 +735,12 @@ export async function runBilateralNegotiation(options: {
   };
   const buyerMandate = {
     mandate_type: "declared",
+    mandate_id: "demo-buyer-grant",
+    authority_status_endpoint: "https://authority.example/demo/buyer",
     agent_id: "buyer-llm-agent-001",
+    agent_did: BUYER_DID,
     principal_organization: "TechCorp Buyer LLC",
-    principal_did: `${BUYER_DID}:principal`,
+    principal_did: BUYER_DID,
     authorized_deal_types: [buyerSkill.deal_type],
     max_commitment_value: 20_000_000,
     max_commitment_currency: "USD",
@@ -733,12 +748,28 @@ export async function runBilateralNegotiation(options: {
     valid_until: "2026-12-31T00:00:00Z",
   };
 
+  // These demo principals keep their grants immutable for this run. A real
+  // authority service needs durable lease/revocation serialization.
+  serverCtx.publicFetchFn = (async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    if (url.hostname === "techcorp.example" || url.hostname === "acme.example") {
+      return new Response(JSON.stringify(url.hostname === "techcorp.example" ? buyerDidDoc : sellerDidDoc), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    const buyer = url.pathname.endsWith("/buyer");
+    const commitment = url.searchParams.has("session_id") && url.searchParams.has("offer_hash")
+      ? { session_id: url.searchParams.get("session_id")!, offer_hash: url.searchParams.get("offer_hash")! }
+      : undefined;
+    const status = demoStatus(buyer ? buyerMandate : sellerMandate, buyer ? buyerPriv : sellerPriv, buyer ? buyerPub : sellerPub, url.searchParams.get("challenge") ?? "", commitment);
+    return new Response(JSON.stringify(status.receipt), { status: 200, headers: { "Content-Type": "application/json" } });
+  }) as typeof fetch;
+
   // In-process transport — no port binding required.
   // Fresh JWT per request (unique jti → anti-replay safe).
   const client = new A2CNClient({
     agentInfo: buyerAgentInfo,
     privateKey: buyerPriv,
     mandate: buyerMandate,
+    authorityStatusProvider: async (mandate, challenge) => demoStatus(mandate, buyerPriv, buyerPub, challenge),
     fetchFn: injectFetch(serverCtx, ENDPOINT),
     authTokenFactory: () =>
       createJwt(BUYER_DID, DEMO_SERVER_DID, buyerPriv, {
@@ -879,7 +910,11 @@ export async function runBilateralNegotiation(options: {
         sellerPriv,
       );
       sessionObj = serverCtx.manager.getSession(sessionId)!;
-      serverCtx.manager.processMessage(sessionObj, acc);
+      const commitment = { session_id: sessionId, offer_hash: acc.accepted_protocol_act_hash as string };
+      serverCtx.manager.processMessage(sessionObj, acc, {
+        initiator: demoStatus(sessionObj.initiator_mandate, buyerPriv, buyerPub, "demo-challenge", commitment),
+        responder: demoStatus(sessionObj.responder_mandate, sellerPriv, sellerPub, "demo-challenge", commitment),
+      });
       client.processIncoming(sessionId, acc);
 
       const valK = Math.trunc((buyerTerms.total_value as number) / 100_000);
@@ -909,7 +944,9 @@ export async function runBilateralNegotiation(options: {
     );
 
     sessionObj = serverCtx.manager.getSession(sessionId)!;
-    const coResp = serverCtx.manager.processMessage(sessionObj, sellerCo);
+    const coResp = serverCtx.manager.processMessage(sessionObj, sellerCo, {
+      responder: demoStatus(sessionObj.responder_mandate, sellerPriv, sellerPub, "demo-challenge"),
+    });
     client.processIncoming(sessionId, sellerCo);
 
     const valB = Math.trunc((buyerTerms.total_value as number) / 100_000);

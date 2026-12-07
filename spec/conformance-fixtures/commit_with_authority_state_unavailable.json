@@ -1,0 +1,47 @@
+{
+  "id": "commit_with_authority_state_unavailable",
+  "status": "active",
+  "summary": "The authority-status source cannot be reached when acceptance is about to commit.",
+  "given": {
+    "session_state": "NEGOTIATING",
+    "session_started_at": "2026-03-24T09:55:00Z",
+    "offer": {
+      "sender_did": "did:example:offerer",
+      "signed_at": "2026-03-24T10:00:00Z",
+      "terms": {
+        "total_value": 9500000,
+        "currency": "USD"
+      }
+    },
+    "authority_status_check": {
+      "party": "offerer",
+      "attempted_at": "2026-03-24T10:02:00Z",
+      "source_available": false,
+      "last_known_status": "valid",
+      "last_known_status_is_fresh": false
+    },
+    "acceptance": {
+      "sender_did": "did:example:acceptor",
+      "received_at": "2026-03-24T10:02:00Z",
+      "total_value": 9500000,
+      "currency": "USD"
+    },
+    "authority_status_sources": {
+      "offerer": {
+        "mandate_id": "mandate:commit_with_authority_state_unavailable:offerer",
+        "principal_did": "did:web:principal-offerer.example",
+        "authority_status_endpoint": "https://authority.example/commit_with_authority_state_unavailable/offerer"
+      },
+      "acceptor": {
+        "mandate_id": "mandate:commit_with_authority_state_unavailable:acceptor",
+        "principal_did": "did:web:principal-acceptor.example",
+        "authority_status_endpoint": "https://authority.example/commit_with_authority_state_unavailable/acceptor"
+      }
+    }
+  },
+  "expect": {
+    "accepted": false,
+    "reason": "Fail closed: an unavailable authority source and stale cached status do not prove current authority to commit.",
+    "error_code": "AUTHORITY_STATUS_UNAVAILABLE"
+  }
+}

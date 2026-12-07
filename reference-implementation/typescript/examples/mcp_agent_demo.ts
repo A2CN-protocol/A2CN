@@ -38,11 +38,16 @@
 process.env.A2CN_AGENT_DID = process.env.A2CN_AGENT_DID ?? "did:web:mcp-buyer.demo";
 process.env.A2CN_AGENT_ID = process.env.A2CN_AGENT_ID ?? "mcp-buyer-001";
 process.env.A2CN_AGENT_ORG = process.env.A2CN_AGENT_ORG ?? "TechCorp Inc";
+process.env.A2CN_PRINCIPAL_DID = process.env.A2CN_PRINCIPAL_DID ?? `${process.env.A2CN_AGENT_DID}:principal`;
+process.env.A2CN_MANDATE_ID = process.env.A2CN_MANDATE_ID ?? "demo-mcp-buyer-grant";
+process.env.A2CN_AUTHORITY_STATUS_ENDPOINT = process.env.A2CN_AUTHORITY_STATUS_ENDPOINT ?? "https://authority.example/demo/buyer";
 
 import { generateKeypair } from "../src/a2cn/crypto.js";
 import type { Dict } from "../src/a2cn/messages.js";
 import { createServerContext } from "../src/a2cn/server.js";
 import { createMcpContext } from "../src/mcp_server.js";
+import { A2CNClient } from "../src/a2cn/client.js";
+import { installDemoAuthority } from "./demo_authority.js";
 import {
   MockLLM,
   NegotiationSkill,
@@ -80,14 +85,17 @@ const demoFetch: typeof fetch = (async (url: string | URL | Request, init?: Requ
 // ---------------------------------------------------------------------------
 
 async function main(): Promise<void> {
-  const mcpCtx = createMcpContext({ fetchFn: demoFetch });
+  const mcpCtx = createMcpContext({
+    fetchFn: demoFetch,
+    clientFactory: (options) => new A2CNClient({ ...options, mandate: buyerGrant, authorityStatusProvider: demoAuthority.buyerStatus }),
+  });
   const BUYER_DID = mcpCtx.agentDid; // resolved from env var above
 
   // -----------------------------------------------------------------------
   // 1. Configure Acme (seller) as the A2CN responder
   // -----------------------------------------------------------------------
   const serverCtx = createServerContext();
-  const { privateKey: acmePriv } = generateKeypair();
+  const { privateKey: acmePriv, publicKey: acmePub } = generateKeypair();
 
   serverCtx.configureResponder({
     agent_info: {
@@ -99,7 +107,10 @@ async function main(): Promise<void> {
     },
     mandate: {
       mandate_type: "declared",
+      mandate_id: "demo-acme-grant",
+      authority_status_endpoint: "https://authority.example/demo/acme",
       agent_id: "sales-agent-acme-007",
+      agent_did: SELLER_DID,
       principal_organization: "Acme Corp",
       principal_did: `${SELLER_DID}:principal`,
       authorized_deal_types: ["saas_renewal"],
@@ -112,6 +123,16 @@ async function main(): Promise<void> {
     max_rounds_by_deal_type: { saas_renewal: 8 },
     private_key: acmePriv,
   });
+
+  const buyerGrant: Dict = {
+    mandate_type: "declared", mandate_id: "demo-mcp-buyer-grant",
+    authority_status_endpoint: "https://authority.example/demo/buyer",
+    agent_id: mcpCtx.agentId, agent_did: BUYER_DID,
+    principal_did: `${BUYER_DID}:principal`, authorized_deal_types: ["saas_renewal"],
+    max_commitment_value: 100_000_000, max_commitment_currency: "USD", valid_until: "2027-12-31T00:00:00Z",
+  };
+  const demoAuthority = installDemoAuthority(serverCtx, buyerGrant, serverCtx.responderConfig.mandate as Dict,
+    { privateKey: mcpCtx.privateKey, publicKey: mcpCtx.publicKey }, { privateKey: acmePriv, publicKey: acmePub });
 
   // The server's own DID is used as the JWT audience claim.
   // Setting it equal to SELLER_DID means discovery returns the same value,
@@ -278,7 +299,7 @@ async function main(): Promise<void> {
       acmePriv,
     );
     // Update server-side session manager (seller "received" the message)
-    serverCtx.manager.processMessage(sessionObj, sellerCo);
+    serverCtx.manager.processMessage(sessionObj, sellerCo, demoAuthority.statuses(sessionObj, sellerCo));
     // Update MCP client state so a2cn_accept / a2cn_send_offer see the offer
     mcpCtx.injectCounterpartyOffer(sessionId, sellerCo);
 

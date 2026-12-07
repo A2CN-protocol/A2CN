@@ -12,6 +12,14 @@ const FIXTURE_DIR = join(
 
 const EXPECTED_FIXTURES = new Set([
   "session_mandate_expired_at_act_time",
+  "commit_with_valid_authority",
+  "commit_after_mandate_expired",
+  "commit_after_own_authority_revoked",
+  "commit_after_counterparty_authority_revoked",
+  "commit_after_counterparty_authority_narrowed",
+  "commit_with_stale_authority_state",
+  "commit_with_authority_state_unavailable",
+  "approval_does_not_revive_revoked_authority",
   "hitl_threshold_crossing",
   "counterparty_outside_allowed_list",
   "payment_terms_drift_mid_negotiation",
@@ -42,5 +50,9 @@ test("conformance fixtures have required shape", () => {
     expect(typeof fixture.given).toBe("object");
     expect(typeof fixture.expect).toBe("object");
     expect("accepted" in fixture.expect).toBe(true);
+    if (fixture.status === "known_gap") {
+      expect(typeof fixture.current_behavior).toBe("object");
+      expect("accepted" in fixture.current_behavior).toBe(true);
+    }
   }
 });

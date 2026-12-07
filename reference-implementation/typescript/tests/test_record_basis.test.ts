@@ -1,3 +1,4 @@
+import { SyntheticAuthoritySessionManager as SessionManager, SyntheticAuthorityClient as A2CNClient } from "./support/synthetic-authority.js";
 /**
  * The TransactionRecord basis: recorded beside currency and bound to agreed_terms.basis.
  *
@@ -19,7 +20,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 
-import { A2CNClient } from "../src/a2cn/client.js";
+
 import {
   canonicalize,
   generateKeypair,
@@ -41,7 +42,7 @@ import {
   verifyTransactionRecord,
   verifyTransactionRecordReason,
 } from "../src/a2cn/record.js";
-import { Session, SessionManager, SessionState } from "../src/a2cn/session.js";
+import { Session, SessionState } from "../src/a2cn/session.js";
 import { PROTOCOL_ACT_VERSION, signedActHash, type Dict } from "../src/a2cn/messages.js";
 import {
   INITIATOR_DID,

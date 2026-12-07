@@ -41,8 +41,9 @@ from a2cn.messages import (
     SIGNED_ACT_SIGNATURE_FIELDS,
     signed_act_hash,
 )
-from a2cn.session import A2CNError, Session, SessionManager
+from a2cn.session import A2CNError, Session
 from tests.conftest import make_did_document
+from tests.synthetic_authority import SyntheticAuthoritySessionManager as SessionManager
 
 VECTOR = json.loads(
     (

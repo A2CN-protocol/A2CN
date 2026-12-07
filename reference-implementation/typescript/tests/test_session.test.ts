@@ -1,9 +1,10 @@
+import { SyntheticAuthoritySessionManager as SessionManager } from "./support/synthetic-authority.js";
 /** Tests for a2cn/session — state machine, turn-taking, idempotency. */
 
 import { randomUUID, type KeyObject } from "node:crypto";
 import { expect, test, vi } from "vitest";
 
-import { Session, SessionManager, SessionState, A2CNError } from "../src/a2cn/session.js";
+import { Session, SessionState, A2CNError } from "../src/a2cn/session.js";
 import {
   generateEd25519Keypair,
   generateKeypair,
@@ -39,7 +40,7 @@ const SESSION_INIT: Dict = {
     agent_id: "tc-agent",
     endpoint: "https://techcorp.example/api/a2cn",
   },
-  initiator_mandate: { mandate_type: "declared" },
+  initiator_mandate: { mandate_type: "declared", valid_until: "2035-01-01T00:00:00Z" },
 };
 
 const SESSION_ACK: Dict = {
@@ -62,7 +63,7 @@ const SESSION_ACK: Dict = {
     agent_id: "acme-agent",
     endpoint: "http://localhost:8000",
   },
-  responder_mandate: { mandate_type: "declared" },
+  responder_mandate: { mandate_type: "declared", valid_until: "2035-01-01T00:00:00Z" },
   session_created_at: "2026-03-24T10:00:00Z",
   current_turn: "initiator",
 };
@@ -541,6 +542,7 @@ test("offer at max commitment value accepted", () => {
   sess.initiator_mandate = {
     mandate_type: "declared",
     principal_did: INITIATOR_DID,
+    valid_until: "2035-01-01T00:00:00Z",
     max_commitment_value: 9_500_000,
     max_commitment_currency: "USD",
   };
@@ -557,6 +559,7 @@ test("offer over max commitment value rejected", () => {
   sess.initiator_mandate = {
     mandate_type: "declared",
     principal_did: INITIATOR_DID,
+    valid_until: "2035-01-01T00:00:00Z",
     max_commitment_value: 9_499_999,
     max_commitment_currency: "USD",
   };
@@ -564,7 +567,7 @@ test("offer over max commitment value rejected", () => {
   const offer = makeOffer(sess.session_id, 1, 1, INITIATOR_DID);
   const err = expectA2CNError(() => mgr.processMessage(sess, offer));
 
-  expect(err.code).toBe("MANDATE_INVALID");
+  expect(err.code).toBe("MANDATE_INSUFFICIENT");
   expect(err.httpStatus).toBe(403);
   expect(sess.sequence_number).toBe(0);
   expect(sess.state).toBe(SessionState.ACTIVE);
@@ -575,6 +578,7 @@ test("offer currency mismatch rejected", () => {
   sess.initiator_mandate = {
     mandate_type: "declared",
     principal_did: INITIATOR_DID,
+    valid_until: "2035-01-01T00:00:00Z",
     max_commitment_value: 20_000_000,
     max_commitment_currency: "EUR",
   };
@@ -592,6 +596,7 @@ test("acceptance at max commitment value completes", () => {
   sess.responder_mandate = {
     mandate_type: "declared",
     principal_did: RESPONDER_DID,
+    valid_until: "2035-01-01T00:00:00Z",
     max_commitment_value: 9_500_000,
     max_commitment_currency: "USD",
   };
@@ -609,6 +614,7 @@ test("acceptance over max commitment value rejected", () => {
   sess.responder_mandate = {
     mandate_type: "declared",
     principal_did: RESPONDER_DID,
+    valid_until: "2035-01-01T00:00:00Z",
     max_commitment_value: 9_499_999,
     max_commitment_currency: "USD",
   };
@@ -618,7 +624,7 @@ test("acceptance over max commitment value rejected", () => {
   const acceptance = makeAcceptance(sess, offer);
   const err = expectA2CNError(() => mgr.processMessage(sess, acceptance));
 
-  expect(err.code).toBe("MANDATE_INVALID");
+  expect(err.code).toBe("MANDATE_INSUFFICIENT");
   expect(err.httpStatus).toBe(403);
   expect(sess.state).toBe(SessionState.NEGOTIATING);
   expect(sess.sequence_number).toBe(1);
@@ -630,6 +636,7 @@ test("acceptance currency mismatch rejected", () => {
   sess.responder_mandate = {
     mandate_type: "declared",
     principal_did: RESPONDER_DID,
+    valid_until: "2035-01-01T00:00:00Z",
     max_commitment_value: 20_000_000,
     max_commitment_currency: "EUR",
   };
@@ -731,6 +738,7 @@ function approvalMandate(
   return {
     mandate_type: "declared",
     principal_did: principalDid,
+    valid_until: "2035-01-01T00:00:00Z",
     requires_human_approval_above: 9_000_000,
     approval_operator_dids: [...approvers],
     ...extra,

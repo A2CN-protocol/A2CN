@@ -12,13 +12,15 @@ Enforces:
 from __future__ import annotations
 
 import re
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 
+from a2cn.authority import AuthorityStatusError, verify_mandate_status_receipt
 from a2cn.crypto import hash_object, verify_approval_receipt_signature, verify_jws
 from a2cn.did import did_document_is_for, get_public_key, get_verification_method
-from a2cn.errors import A2CNError, _now  # re-exported; see the note further down
+from a2cn.errors import A2CNError, _now as _now  # re-exported; see the note further down
 from a2cn.line_items import (
     SUPPORTED_SESSION_CURRENCIES,
     session_currency_is_supported,
@@ -122,6 +124,8 @@ class Session:
     _final_offer: dict | None = None
     _final_acceptance: dict | None = None
     _pending_acceptance: dict | None = None
+    _authority_revisions: dict[tuple[str, str], int] = field(default_factory=dict)
+    _authority_snapshots: dict[tuple[str, str], str] = field(default_factory=dict)
 
     # The SessionInit message (for audit log / transaction record)
     _session_init: dict | None = None
@@ -430,11 +434,22 @@ def _act_hash_or_refuse(compute, session, message_id):
 class SessionManager:
     """In-memory store + state machine for all sessions."""
 
-    def __init__(self) -> None:
+    def __init__(self, clock: Callable[[], datetime] | None = None) -> None:
         self._sessions: dict[str, Session] = {}
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
         # Pre-session idempotency: message_id → response dict
         self._init_responses: dict[str, dict] = {}
         self._did_documents: dict[str, dict] = {}
+
+    def current_time(self) -> datetime:
+        """Return the receiver's trusted UTC clock used for protocol deadlines."""
+        value = self._clock()
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("SessionManager clock must return a timezone-aware datetime")
+        return value.astimezone(timezone.utc)
+
+    def current_time_iso(self) -> str:
+        return self.current_time().isoformat(timespec="seconds").replace("+00:00", "Z")
 
     def has_did_document(self, did: str) -> bool:
         """Whether a DID document is registered for ``did``."""
@@ -499,14 +514,14 @@ class SessionManager:
             impasse_threshold=accepted.get("impasse_threshold", 3),
             session_created_at=now,
             state_updated_at=now,
-            session_params=accepted,
-            initiator_info=session_init.get("initiator", {}),
-            responder_info=session_ack.get("responder", {}),
-            initiator_mandate=session_init.get("initiator_mandate", {}),
-            responder_mandate=session_ack.get("responder_mandate", {}),
+            session_params=deepcopy(accepted),
+            initiator_info=deepcopy(session_init.get("initiator", {})),
+            responder_info=deepcopy(session_ack.get("responder", {})),
+            initiator_mandate=deepcopy(session_init.get("initiator_mandate", {})),
+            responder_mandate=deepcopy(session_ack.get("responder_mandate", {})),
         )
-        session._session_init = session_init
-        session._session_ack = session_ack
+        session._session_init = deepcopy(session_init)
+        session._session_ack = deepcopy(session_ack)
         session.protocol_version = protocol_version
         self._sessions[session_id] = session
         return session
@@ -626,12 +641,22 @@ class SessionManager:
                 message_id=message_id,
             )
 
-    def process_message(self, session: Session, message: dict) -> dict:
+    def process_message(
+        self,
+        session: Session,
+        message: dict,
+        *,
+        authority_statuses: dict[str, tuple[dict, Any]] | None = None,
+    ) -> dict:
         """
         Apply a message to the session state machine.
 
         Returns the response dict to send back.
         Raises A2CNError on protocol violations.
+
+        ``authority_statuses`` must come from a trusted fetcher that resolves
+        the principal's current DID document and binds the response challenge;
+        the state machine verifies the signatures using the supplied keys.
         """
         message_id = message.get("message_id", "")
         message_type = message.get("message_type", "")
@@ -649,12 +674,12 @@ class SessionManager:
                 created = datetime.fromisoformat(
                     session.session_created_at.replace("Z", "+00:00")
                 )
-                elapsed = (datetime.now(timezone.utc) - created).total_seconds()
+                elapsed = (self.current_time() - created).total_seconds()
                 if elapsed > session.session_timeout_seconds:
                     session.state = SessionState.TIMED_OUT
                     session.current_turn = "none"
                     session.terminal_reason = "session_timeout"
-                    session.state_updated_at = _now()
+                    session.state_updated_at = self.current_time_iso()
                     raise A2CNError(
                         "SESSION_WRONG_STATE",
                         "Session has timed out",
@@ -687,9 +712,9 @@ class SessionManager:
                 message_id=message_id,
             )
         elif message_type in ("offer", "counteroffer"):
-            response = self._handle_offer(session, message)
+            response = self._handle_offer(session, message, authority_statuses or {})
         elif message_type == "acceptance":
-            response = self._handle_acceptance(session, message)
+            response = self._handle_acceptance(session, message, authority_statuses or {})
         elif message_type == "rejection":
             response = self._handle_rejection(session, message)
         else:
@@ -748,6 +773,31 @@ class SessionManager:
             403,
             session_id=session.session_id,
         )
+
+    def _enforce_mandate_current(self, session: Session, role: str, message: dict) -> None:
+        """Re-check the session-bound mandate against receiver time for each act."""
+        mandate = self._mandate_for_role(session, role)
+        valid_until = mandate.get("valid_until") if isinstance(mandate, dict) else None
+        try:
+            expiry = datetime.fromisoformat(valid_until.replace("Z", "+00:00"))
+            if expiry.tzinfo is None or expiry.utcoffset() is None:
+                raise ValueError("valid_until must include a UTC offset")
+        except (AttributeError, TypeError, ValueError):
+            raise A2CNError(
+                "MANDATE_INVALID",
+                f"{role} mandate has no valid date-time valid_until",
+                403,
+                session_id=session.session_id,
+                message_id=message.get("message_id"),
+            )
+        if self.current_time() >= expiry.astimezone(timezone.utc):
+            raise A2CNError(
+                "MANDATE_INVALID",
+                f"{role} mandate expired at {valid_until}",
+                403,
+                session_id=session.session_id,
+                message_id=message.get("message_id"),
+            )
 
     def _verify_sender_signature(
         self,
@@ -815,7 +865,12 @@ class SessionManager:
                 message_id=message_id,
             )
 
-    def _handle_offer(self, session: Session, message: dict) -> dict:
+    def _handle_offer(
+        self,
+        session: Session,
+        message: dict,
+        authority_statuses: dict[str, tuple[dict, Any]],
+    ) -> dict:
         message_id = message.get("message_id", "")
         message_type = message.get("message_type", "")
         sender_did = message.get("sender_did", "")
@@ -871,6 +926,8 @@ class SessionManager:
             payload_hash=expected_hash,
             signature_field="protocol_act_signature",
         )
+        self._enforce_mandate_current(session, sender_role, message)
+        current_mandate = self._current_mandate_for_role(session, sender_role, message, authority_statuses)
         # After the signature, before the mandate check and any state change (Section 7.2)
         check_offer_money_params(
             session.session_params,
@@ -878,7 +935,7 @@ class SessionManager:
             session_id=session.session_id,
             message_id=message.get("message_id"),
         )
-        self._enforce_max_commitment(session, sender_role, terms, message)
+        self._enforce_max_commitment(session, sender_role, terms, message, current_mandate)
 
         # Message type check: round 1 must be "offer", round 2+ must be "counteroffer"
         if round_number == 1:
@@ -927,7 +984,7 @@ class SessionManager:
                 )
 
         # Update session state
-        now = _now()
+        now = self.current_time_iso()
         new_total_value = (message.get("terms") or {}).get("total_value")
         session.sequence_number = sequence_number
         session.round_number = round_number
@@ -1061,6 +1118,57 @@ class SessionManager:
                 session_id=session.session_id,
             )
 
+    def validate_authority_for_pending_acceptance(
+        self,
+        session: Session,
+        authority_statuses: dict[str, tuple[dict, Any]],
+    ) -> None:
+        """Re-check both parties before an ApprovalReceipt releases a paused acceptance."""
+        pending = session._pending_acceptance or {}
+        self._enforce_mandate_current(session, "initiator", pending)
+        self._enforce_mandate_current(session, "responder", pending)
+        current = {
+            role: self._current_mandate_for_role(session, role, pending, authority_statuses)
+            for role in ("initiator", "responder")
+        }
+        offer_id = pending.get("accepted_offer_id")
+        offer = next((item for item in reversed(session._message_log) if item.get("message_id") == offer_id), None)
+        terms = (offer or {}).get("terms") or {}
+        self._enforce_max_commitment(session, "initiator", terms, pending, current["initiator"])
+        self._enforce_max_commitment(session, "responder", terms, pending, current["responder"])
+
+    def _check_commitment_fence(self, session: Session, message: dict, statuses: dict[str, tuple[dict, Any]]) -> None:
+        """Check both signed leases at one receiver time immediately before committing."""
+        now = self.current_time()
+        commitment = {"session_id": session.session_id, "offer_hash": message.get("accepted_protocol_act_hash")}
+        deadlines = []
+        for role in ("initiator", "responder"):
+            mandate = self._mandate_for_role(session, role)
+            status = statuses.get(role)
+            if not isinstance(status, tuple) or len(status) != 2:
+                raise A2CNError("AUTHORITY_STATUS_UNAVAILABLE", f"Current authority status for {role} could not be established", 503, session_id=session.session_id)
+            try:
+                current = verify_mandate_status_receipt(mandate, status[0], status[1], now, commitment=commitment)
+                if status[0]["status"] != "active":
+                    raise AuthorityStatusError("MANDATE_REVOKED", f"{role} mandate has been revoked")
+                expiry = datetime.fromisoformat(mandate["valid_until"].replace("Z", "+00:00"))
+                if expiry.tzinfo is None or expiry.utcoffset() is None or now >= expiry.astimezone(timezone.utc):
+                    raise AuthorityStatusError("MANDATE_INVALID", f"{role} mandate is no longer valid")
+                current_expiry = datetime.fromisoformat(current["valid_until"].replace("Z", "+00:00"))
+                lease_expiry = datetime.fromisoformat(status[0]["commitment_lease"]["expires_at"].replace("Z", "+00:00"))
+                deadlines.append((role, expiry, current_expiry, lease_expiry))
+            except AuthorityStatusError as exc:
+                raise A2CNError(exc.code, str(exc), exc.http_status, session_id=session.session_id, message_id=message.get("message_id")) from exc
+
+        # Signature verification itself can take time. Re-sample once after
+        # both signatures are verified, immediately before the transition.
+        commit_time = self.current_time()
+        for role, expiry, current_expiry, lease_expiry in deadlines:
+            if commit_time >= expiry or commit_time >= current_expiry:
+                raise A2CNError("MANDATE_INVALID", f"{role} mandate is no longer valid", 403, session_id=session.session_id)
+            if commit_time >= lease_expiry:
+                raise A2CNError("AUTHORITY_STATUS_STALE", f"{role} commitment lease expired during verification", 503, session_id=session.session_id)
+
     def check_approval_receipt(self, session: Session, receipt: dict) -> str:
         """Run every Section 14.1 release check except the signature.
 
@@ -1138,7 +1246,7 @@ class SessionManager:
                 400,
                 session_id=session.session_id,
             )
-        if _epoch_ms(datetime.now(timezone.utc)) > _epoch_ms(expiry):
+        if _epoch_ms(self.current_time()) > _epoch_ms(expiry):
             raise A2CNError(
                 "APPROVAL_RECEIPT_EXPIRED",
                 "ApprovalReceipt has expired",
@@ -1199,7 +1307,12 @@ class SessionManager:
         return approver_did
 
     def apply_approval_receipt(
-        self, session: Session, receipt: dict, approver_did_document: Any = _FROM_REGISTRY
+        self,
+        session: Session,
+        receipt: dict,
+        approver_did_document: Any = _FROM_REGISTRY,
+        *,
+        authority_statuses: dict[str, tuple[dict, Any]] | None = None,
     ) -> dict:
         """Validate an ApprovalReceipt and release an approval pause.
 
@@ -1210,6 +1323,9 @@ class SessionManager:
         """
         approver_did = self.check_approval_receipt(session, receipt)
         self._verify_approval_receipt_signature(session, receipt, approver_did, approver_did_document)
+        if session._pending_acceptance is not None:
+            self.validate_authority_for_pending_acceptance(session, authority_statuses or {})
+            self._check_commitment_fence(session, session._pending_acceptance, authority_statuses or {})
 
         receipt_id = _receipt_id(receipt)
         session.approval_receipt_id = receipt_id
@@ -1232,7 +1348,7 @@ class SessionManager:
             session._message_log.append(pending)
             session._pending_acceptance = None
             self._clear_human_approval_pause(session)
-            session.state_updated_at = _now()
+            session.state_updated_at = self.current_time_iso()
             return session.to_state_dict()
 
         session.state = SessionState.NEGOTIATING
@@ -1240,7 +1356,7 @@ class SessionManager:
             "responder" if session.approval_pending_sender_role == "initiator" else "initiator"
         )
         self._clear_human_approval_pause(session)
-        session.state_updated_at = _now()
+        session.state_updated_at = self.current_time_iso()
         return session.to_state_dict()
 
     def _enter_human_approval_pause(
@@ -1267,6 +1383,115 @@ class SessionManager:
     def _mandate_for_role(self, session: Session, role: str) -> dict:
         return session.initiator_mandate if role == "initiator" else session.responder_mandate
 
+    def _current_mandate_for_role(
+        self,
+        session: Session,
+        role: str,
+        message: dict,
+        authority_statuses: dict[str, tuple[dict, Any]],
+    ) -> dict:
+        mandate = self._mandate_for_role(session, role)
+        mandate_id = mandate.get("mandate_id")
+        endpoint = mandate.get("authority_status_endpoint")
+        if not isinstance(mandate_id, str) or not mandate_id or not isinstance(endpoint, str) or not endpoint:
+            raise A2CNError(
+                "AUTHORITY_STATUS_UNAVAILABLE",
+                f"{role} mandate must provide both mandate_id and authority_status_endpoint",
+                503,
+                session_id=session.session_id,
+                message_id=message.get("message_id"),
+            )
+        party = session.initiator_info if role == "initiator" else session.responder_info
+        if not isinstance(mandate.get("agent_did"), str) or mandate["agent_did"] != party.get("did"):
+            raise A2CNError(
+                "MANDATE_INVALID", f"{role} mandate is not bound to the session party DID", 403,
+                session_id=session.session_id, message_id=message.get("message_id"),
+            )
+        status = authority_statuses.get(role)
+        if not isinstance(status, tuple) or len(status) != 2:
+            raise A2CNError(
+                "AUTHORITY_STATUS_UNAVAILABLE",
+                f"Current authority status for {role} could not be established",
+                503,
+                session_id=session.session_id,
+                message_id=message.get("message_id"),
+            )
+        receipt, public_key = status
+        try:
+            commitment = None
+            if message.get("message_type") == "acceptance":
+                commitment = {"session_id": session.session_id, "offer_hash": message.get("accepted_protocol_act_hash")}
+            current = verify_mandate_status_receipt(mandate, receipt, public_key, self.current_time(), commitment=commitment)
+        except AuthorityStatusError as exc:
+            raise A2CNError(
+                exc.code,
+                str(exc),
+                exc.http_status,
+                session_id=session.session_id,
+                message_id=message.get("message_id"),
+            ) from exc
+        authority_key = (mandate["principal_did"], mandate_id)
+        previous_revision = session._authority_revisions.get(authority_key, 0)
+        revision = receipt.get("revision", 0)
+        state_hash = hash_object({"status": receipt.get("status"), "current_mandate": receipt.get("current_mandate")})
+        if revision < previous_revision:
+            raise A2CNError(
+                "AUTHORITY_STATUS_STALE",
+                "Authority status revision moved backwards",
+                503,
+                session_id=session.session_id,
+                message_id=message.get("message_id"),
+            )
+        previous_snapshot = session._authority_snapshots.get(authority_key)
+        if revision == previous_revision and previous_snapshot is not None and state_hash != previous_snapshot:
+            raise A2CNError(
+                "AUTHORITY_STATUS_STALE",
+                "Authority state changed without increasing its revision",
+                503,
+                session_id=session.session_id,
+                message_id=message.get("message_id"),
+            )
+        session._authority_revisions[authority_key] = revision
+        session._authority_snapshots[authority_key] = state_hash
+        if receipt.get("status") == "revoked":
+            raise A2CNError(
+                "MANDATE_REVOKED",
+                f"Principal has revoked the {role} mandate",
+                403,
+                session_id=session.session_id,
+                message_id=message.get("message_id"),
+            )
+        deal_type = session.session_params.get("deal_type")
+        if deal_type not in current.get("authorized_deal_types", []):
+            raise A2CNError(
+                "MANDATE_INSUFFICIENT",
+                f"Current {role} mandate no longer authorizes deal type {deal_type!r}",
+                403,
+                session_id=session.session_id,
+                message_id=message.get("message_id"),
+            )
+        try:
+            current_until = datetime.fromisoformat(current["valid_until"].replace("Z", "+00:00"))
+            if current_until.tzinfo is None or current_until.utcoffset() is None:
+                raise ValueError
+        except (KeyError, AttributeError, TypeError, ValueError):
+            raise A2CNError(
+                "MANDATE_INVALID",
+                f"Current {role} mandate has no valid date-time valid_until",
+                403,
+                session_id=session.session_id,
+                message_id=message.get("message_id"),
+            ) from None
+        if self.current_time() >= current_until.astimezone(timezone.utc):
+            raise A2CNError(
+                "MANDATE_INVALID",
+                f"Current {role} mandate expired at {current['valid_until']}",
+                403,
+                session_id=session.session_id,
+                message_id=message.get("message_id"),
+            )
+        return current
+
     def _requires_human_approval(
         self,
         session: Session,
@@ -1290,9 +1515,10 @@ class SessionManager:
         role: str,
         terms: dict,
         message: dict,
+        mandate_override: dict | None = None,
     ) -> None:
         """Enforce a declared mandate's hard commitment cap before state mutation."""
-        mandate = self._mandate_for_role(session, role)
+        mandate = mandate_override or self._mandate_for_role(session, role)
         max_value = mandate.get("max_commitment_value")
         if max_value is None:
             return
@@ -1329,7 +1555,7 @@ class SessionManager:
 
         if total > cap:
             raise A2CNError(
-                "MANDATE_INVALID",
+                "MANDATE_INSUFFICIENT",
                 (
                     f"Commitment total_value {total} exceeds {role} mandate "
                     f"max_commitment_value {cap}"
@@ -1339,7 +1565,12 @@ class SessionManager:
                 message_id=message.get("message_id"),
             )
 
-    def _handle_acceptance(self, session: Session, message: dict) -> dict:
+    def _handle_acceptance(
+        self,
+        session: Session,
+        message: dict,
+        authority_statuses: dict[str, tuple[dict, Any]],
+    ) -> dict:
         message_id = message.get("message_id", "")
         sender_did = message.get("sender_did", "")
         sequence_number = message.get("sequence_number")
@@ -1389,6 +1620,15 @@ class SessionManager:
             signature_field="acceptance_signature",
         )
 
+        # The acceptance binds both parties. Check each session-bound mandate at
+        # the receiver's commit-time clock, regardless of which party sent the offer.
+        self._enforce_mandate_current(session, "initiator", message)
+        self._enforce_mandate_current(session, "responder", message)
+        current_mandates = {
+            role: self._current_mandate_for_role(session, role, message, authority_statuses)
+            for role in ("initiator", "responder")
+        }
+
         # Offer hash match
         if accepted_offer_id != session.latest_offer_id:
             raise A2CNError(
@@ -1419,7 +1659,7 @@ class SessionManager:
             if expires_at_str:
                 try:
                     expires_at = datetime.fromisoformat(expires_at_str.replace("Z", "+00:00"))
-                    if datetime.now(timezone.utc) > expires_at:
+                    if self.current_time() > expires_at:
                         raise A2CNError(
                             "OFFER_EXPIRED",
                             f"Offer {accepted_offer_id!r} has expired",
@@ -1430,14 +1670,16 @@ class SessionManager:
                 except ValueError:
                     pass  # unparseable expiry — skip check
 
-        now = _now()
+        now = self.current_time_iso()
         final_offer_total_value = None
         final_offer_terms = {}
         if final_offer:
             final_offer_terms = final_offer.get("terms") or {}
             final_offer_total_value = final_offer_terms.get("total_value")
 
-        self._enforce_max_commitment(session, sender_role, final_offer_terms, message)
+        self._enforce_max_commitment(session, sender_role, final_offer_terms, message, current_mandates[sender_role])
+        other_role = "responder" if sender_role == "initiator" else "initiator"
+        self._enforce_max_commitment(session, other_role, final_offer_terms, message, current_mandates[other_role])
 
         if self._requires_human_approval(session, sender_role, final_offer_total_value):
             session.sequence_number = sequence_number
@@ -1451,6 +1693,7 @@ class SessionManager:
             )
             return session.to_state_dict()
 
+        self._check_commitment_fence(session, message, authority_statuses)
         session.sequence_number = sequence_number
         session.state = SessionState.COMPLETED
         session.current_turn = "none"
@@ -1520,7 +1763,6 @@ class SessionManager:
     def _handle_rejection(self, session: Session, message: dict) -> dict:
         message_id = message.get("message_id", "")
         sender_did = message.get("sender_did", "")
-        round_number = message.get("round_number")
         sequence_number = message.get("sequence_number")
 
         self._verify_decline_signature(session, message)
@@ -1543,7 +1785,7 @@ class SessionManager:
         # Sequence check
         self._check_sequence(session, message)
 
-        now = _now()
+        now = self.current_time_iso()
         session.sequence_number = sequence_number
 
         # After rejection: turn goes to the rejecting party
@@ -1578,7 +1820,7 @@ class SessionManager:
             self._check_sequence(session, message)
             session.sequence_number = sequence_number
 
-        now = _now()
+        now = self.current_time_iso()
         session.state = SessionState.WITHDRAWN
         session.current_turn = "none"
         session.terminal_reason = "withdrawal"

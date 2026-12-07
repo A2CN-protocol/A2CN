@@ -16,11 +16,11 @@ from pathlib import Path
 import httpx
 import pytest
 
-from a2cn.client import A2CNClient
 from a2cn.crypto import generate_keypair, hash_object, public_key_to_jwk, sign_jws
 from a2cn.messages import SessionParams, TermsObject
-from a2cn.session import SESSION_BASES, A2CNError, SessionManager, SessionState
+from a2cn.session import SESSION_BASES, A2CNError, SessionState
 from tests.conftest import INITIATOR_DID, RESPONDER_DID, make_did_document, make_session_init
+from tests.synthetic_authority import SyntheticAuthoritySessionManager as SessionManager, SyntheticAuthorityClient as A2CNClient
 
 REPO_ROOT = Path(__file__).parents[3]
 VECTORS = json.loads(
